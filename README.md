@@ -18,6 +18,7 @@ A browser-based MIDI piano tutor built for practicing scales, chords, left/right
    - **Smart Tempo Correction:** Automatically adjusts BPM up or down based on whether you rush, drag, or miss notes.
    - **Listen & Watch:** Plays through the piece automatically (can route sound straight back to your keyboard speakers via **Sound: MIDI Out** or use the browser synth).
    - **Free Play & Chords:** Jam freely with live Grand Staff notation and real-time chord detection.
+   - **Infinite Practice:** Endless sight-reading & flow generated on the fly across **Beginner**, **Intermediate**, and **Expert** levels (Right, Left, or Both Hands, in either Wait or Beat Flow pace).
 5. Drag the **Sheet / Fall / Keys** vertical sliders (or the horizontal bars between them) to resize the layout, and toggle **Sheet + Fall**, **Sheet Only**, or **Fall Only** anytime.
 
 ### Loading Your Own MIDI Files Temporarily

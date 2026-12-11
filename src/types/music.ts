@@ -11,7 +11,8 @@ export type PracticeMode =
   | 'metronome' // Steady metronome flow with beat & timing feedback
   | 'adaptive' // Tempo correction: live rush/drag coach + adaptive BPM
   | 'demo' // Listen & Watch playback
-  | 'freeplay'; // Free Play & Chord Explorer
+  | 'freeplay' // Free Play & Chord Explorer
+  | 'infinite'; // Endless procedural sight-reading & flow across 3 levels
 
 export type KeyLabelMode = 'all' | 'c_only' | 'none';
 
