@@ -494,3 +494,4 @@ export function createInfiniteLesson(level: SkillLevel, hand: Hand): Lesson {
     events: [...phrase1, ...phrase2],
   };
 }
+

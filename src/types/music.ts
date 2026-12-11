@@ -1,6 +1,7 @@
 export type Hand = 'right' | 'left' | 'both';
 
 export type SkillLevel = 'Beginner' | 'Intermediate' | 'Expert';
+export type LessonLevel = SkillLevel | 'Imported';
 
 export type LessonCategory = 'Tutorial' | 'Practice Drill' | 'Repertoire';
 
@@ -41,7 +42,7 @@ export interface LessonNoteEvent {
 
 export interface Lesson {
   id: string;
-  level: SkillLevel;
+  level: LessonLevel;
   category: LessonCategory;
   module: string;
   title: string;

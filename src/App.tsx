@@ -32,6 +32,7 @@ import type {
   KeyLabelMode,
   KeyboardRangeMode,
   Lesson,
+  LessonLevel,
   MidiDeviceInfo,
   MidiMessageEvent,
   NotationViewMode,
@@ -102,10 +103,11 @@ const MODE_META: Array<{
   },
 ];
 
-const LEVEL_COLORS: Record<SkillLevel, { bg: string; text: string }> = {
+const LEVEL_COLORS: Record<LessonLevel, { bg: string; text: string }> = {
   Beginner: { bg: 'rgba(16, 185, 129, 0.16)', text: '#6ee7b7' },
   Intermediate: { bg: 'rgba(56, 189, 248, 0.16)', text: '#7dd3fc' },
   Expert: { bg: 'rgba(167, 139, 250, 0.18)', text: '#ddd6fe' },
+  Imported: { bg: 'rgba(20, 184, 166, 0.18)', text: '#5eead4' },
 };
 
 export default function App() {
@@ -115,7 +117,7 @@ export default function App() {
   const [customLessons, setCustomLessons] = useState<Lesson[]>([]);
   const [addSongOpen, setAddSongOpen] = useState<boolean>(false);
   const [selectedLessonId, setSelectedLessonId] = useState<string>(LESSONS[0].id);
-  const [levelFilter, setLevelFilter] = useState<'All' | SkillLevel>('All');
+  const [levelFilter, setLevelFilter] = useState<'All' | LessonLevel>('All');
   const [handFilter, setHandFilter] = useState<'all' | 'right' | 'left' | 'both'>('all');
   const [handPracticeFilter, setHandPracticeFilter] = useState<'both' | 'left' | 'right'>('both');
   const [mode, setMode] = useState<PracticeMode>('wait');
@@ -1895,25 +1897,25 @@ export default function App() {
             </div>
 
             {/* Level Filter Tabs */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', background: 'var(--bg-app)', padding: '4px', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
-              {(['All', 'Beginner', 'Intermediate', 'Expert'] as const).map((lvl) => {
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '3px', background: 'var(--bg-app)', padding: '4px', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
+              {(['All', 'Beginner', 'Intermediate', 'Expert', 'Imported'] as const).map((lvl) => {
                 const active = levelFilter === lvl;
                 return (
                   <button
                     key={lvl}
                     onClick={() => setLevelFilter(lvl)}
                     style={{
-                      padding: '5px 4px',
+                      padding: '5px 2px',
                       borderRadius: '6px',
                       border: 'none',
                       background: active ? 'var(--bg-elevated)' : 'transparent',
                       color: active ? '#f8fafc' : 'var(--text-muted)',
-                      fontSize: '11px',
+                      fontSize: '10.5px',
                       fontWeight: 700,
                       cursor: 'pointer',
                     }}
                   >
-                    {lvl === 'Intermediate' ? 'Interm.' : lvl}
+                    {lvl === 'Beginner' ? 'Beg.' : lvl === 'Intermediate' ? 'Interm.' : lvl === 'Imported' ? 'Import' : lvl}
                   </button>
                 );
               })}

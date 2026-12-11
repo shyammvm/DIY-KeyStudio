@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, FileMusic, Plus, Upload, X } from 'lucide-react';
-import type { Lesson, SkillLevel } from '../types/music';
+import type { Lesson } from '../types/music';
 import {
   formatLessonAsTsSnippet,
   parseMidiFile,
@@ -34,7 +34,6 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'midi' | 'text'>('midi');
   const [title, setTitle] = useState('My Practice Song');
-  const [level, setLevel] = useState<SkillLevel>('Beginner');
   const [bpm, setBpm] = useState(80);
   const [timeSig, setTimeSig] = useState<'4/4' | '3/4' | '2/4' | '6/8'>('4/4');
   const [useFlats, setUseFlats] = useState(false);
@@ -58,12 +57,12 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     () =>
       parseSimpleSongText(noteText, {
         title,
-        level,
+        level: 'Imported',
         bpm,
         timeSignature: parsedTimeSig,
         useFlats,
       }),
-    [noteText, title, level, bpm, parsedTimeSig, useFlats]
+    [noteText, title, bpm, parsedTimeSig, useFlats]
   );
 
   if (!isOpen) return null;
@@ -86,7 +85,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
       }
       const res = parseMidiFile(buf, {
         title: title === 'My Practice Song' ? baseTitle : title,
-        level,
+        level: 'Imported',
         bpm,
         timeSignature: parsedTimeSig,
         useFlats,
@@ -112,7 +111,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     const finalLesson: Lesson = {
       ...activeLesson,
       title: title.trim() || activeLesson.title,
-      level,
+      level: 'Imported',
       defaultBpm: bpm,
       timeSignature: parsedTimeSig,
       useFlats,
@@ -226,7 +225,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
         </div>
 
         {/* Metadata fields */}
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: '8px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '8px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <label style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>Song Title</label>
             <input
@@ -241,25 +240,6 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
                 fontSize: '13px',
               }}
             />
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <label style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>Level</label>
-            <select
-              value={level}
-              onChange={(e) => setLevel(e.target.value as SkillLevel)}
-              style={{
-                padding: '7px 8px',
-                borderRadius: '8px',
-                background: 'var(--bg-app)',
-                border: '1px solid var(--border-strong)',
-                color: 'var(--text-primary)',
-                fontSize: '13px',
-              }}
-            >
-              <option value="Beginner">Beginner</option>
-              <option value="Intermediate">Intermediate</option>
-              <option value="Expert">Expert</option>
-            </select>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <label style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>BPM</label>
