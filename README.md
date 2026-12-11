@@ -2,6 +2,8 @@
 
 A browser-based MIDI piano tutor built for practicing scales, chords, left/right hand independence, and real pieces with standard sheet music and falling notes. Everything runs locally in your browser with no accounts, servers, or saved data.
 
+> **Note:** This app was vibe coded for personal piano practice — expect rough edges here and there, especially with complex or unusual `.mid` files.
+
 ## Using It Online
 
 1. Open the hosted page in a Web MIDI-supported browser:
@@ -75,3 +77,4 @@ git push
 ```
 
 If you enable GitHub Pages in your repo (**Settings -> Pages -> Source: GitHub Actions**), `.github/workflows/deploy.yml` rebuilds and updates your live site automatically on every push to `main`.
+
