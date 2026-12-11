@@ -6,9 +6,9 @@ A browser-based MIDI piano tutor built for practicing scales, chords, left/right
 
 ## Using It Online
 
-1. Open the hosted page in a Web MIDI-supported browser:
-   - **Desktop / Android:** Chrome, Edge, Opera, or Brave.
-   - **iPad / iPhone:** Safari on iOS does not support Web MIDI, so use the free **WebMIDI Browser** app from the App Store with a USB-to-Lightning/USB-C adapter or Bluetooth MIDI.
+1. Open the hosted page on a **desktop, laptop, iPad, or tablet** (`640px+` screen width; mobile phones are blocked) using a Web MIDI-supported browser:
+   - **Desktop / Android Tablet:** Chrome, Edge, Opera, or Brave.
+   - **iPad:** Safari on iPadOS does not support Web MIDI, so use the **WebMIDI Browser** app from the App Store with a USB-C/Lightning adapter or Bluetooth MIDI.
 2. Plug in your MIDI keyboard (any USB-MIDI or Bluetooth MIDI keyboard works, including Casio, Yamaha, Roland, Korg, Akai, etc.) and click **Connect MIDI** in the top-right corner.
    - No keyboard plugged in? You can still click keys on screen or play with QWERTY (`A–L` for white keys `C4–D5`, `W E T Y U O P` for sharps).
 3. Pick a session from the left sidebar or switch to **Theory, Chords & Scales** in the top bar.
