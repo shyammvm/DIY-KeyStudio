@@ -404,12 +404,12 @@ export default function App() {
       });
     } else if (targetMode === 'metronome') {
       setFeedbackBanner({
-        text: 'Metronome Flow: Click Start Practice to hear a 1-bar count-in and play in time.',
+        text: 'Metronome Flow: Press any piano key to start the 1-bar count-in and play in time.',
         tone: 'neutral',
       });
     } else if (targetMode === 'adaptive') {
       setFeedbackBanner({
-        text: 'Smart Tempo Correction: Tempo adjusts automatically if you rush, drag, or miss notes.',
+        text: 'Smart Tempo Correction: Press any piano key to start; tempo adjusts for rush, drag, and missed notes.',
         tone: 'neutral',
       });
     } else if (targetMode === 'demo') {
@@ -947,6 +947,16 @@ export default function App() {
 
       const curMode = modeRef.current;
 
+      // Any physical, on-screen, or QWERTY key starts timed practice modes.
+      // Keep paused sessions paused; Resume remains a separate explicit action.
+      if (
+        (curMode === 'metronome' || curMode === 'adaptive') &&
+        !isPlayingRef.current &&
+        !isPaused
+      ) {
+        startTimedSession();
+      }
+
       if (curMode === 'freeplay') {
         const chord = detectChordName(Array.from(nextActive), useFlats);
         if (chord) {
@@ -1158,7 +1168,7 @@ export default function App() {
         }
       }
     },
-    [ensureInfiniteAhead, finalizeSession, flashKey, playOutgoingDemoNote, stopAllOutgoingNotes, updateAdaptiveTempo]
+    [ensureInfiniteAhead, finalizeSession, flashKey, isPaused, playOutgoingDemoNote, startTimedSession, stopAllOutgoingNotes, updateAdaptiveTempo]
   );
 
   const handleNoteOff = useCallback((midi: number, isExternalMidi = false) => {
@@ -1819,7 +1829,7 @@ export default function App() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', color: 'var(--text-secondary)', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#e2e8f0', fontSize: '12px', fontWeight: 700 }}>
                 <BookOpen size={14} color="#38bdf8" />
                 Practice Library
               </div>

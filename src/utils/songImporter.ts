@@ -1,10 +1,10 @@
-import type { Hand, Lesson, LessonNoteEvent, SkillLevel } from '../types/music';
+import type { Hand, Lesson, LessonNoteEvent, LessonLevel } from '../types/music';
 import { KEYBOARD_61_MAX_MIDI, KEYBOARD_61_MIN_MIDI, noteNameToMidi } from './musicTheory';
 
 export interface CustomSongOptions {
   title: string;
   subtitle?: string;
-  level: SkillLevel;
+  level: LessonLevel;
   bpm: number;
   timeSignature: [number, number];
   useFlats?: boolean;
