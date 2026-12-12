@@ -113,12 +113,14 @@ def detect_bpm(wav_path: str) -> int:
 
 def clean_and_retempo_midi(midi_path: str, bpm: int) -> bytes:
     """
-    Re-encode MIDI tempo to the detected BPM while preserving real-world event timing,
-    and filter out ultra-quiet ghost notes so sheet music & falling notes stay clean.
+    Re-encode transcribed MIDI at the detected BPM while preserving real-world timing,
+    removing sustain-pedal stretching (CC64), pitch bends, quiet ghost notes,
+    and ultra-short duplicate re-triggers so falling notes & sheet music stay crisp.
     """
     import mido
 
     mid = mido.MidiFile(midi_path)
+    ppq = mid.ticks_per_beat or 480
     old_tempo = 500000  # default 120 BPM
     for track in mid.tracks:
         for msg in track:
@@ -128,36 +130,73 @@ def clean_and_retempo_midi(midi_path: str, bpm: int) -> bytes:
 
     new_tempo = mido.bpm2tempo(bpm)
     tempo_scale = old_tempo / float(new_tempo)
+    ticks_per_sec = ppq * (1_000_000.0 / float(new_tempo))
+    min_dur_ticks = max(1, int(round(0.075 * ticks_per_sec)))   # 75 ms minimum note length
+    dedup_gap_ticks = max(1, int(round(0.085 * ticks_per_sec))) # 85 ms same-pitch echo window
 
-    out_mid = mido.MidiFile(ticks_per_beat=mid.ticks_per_beat)
-    for t_idx, track in enumerate(mid.tracks):
-        new_track = mido.MidiTrack()
-        if t_idx == 0:
-            new_track.append(mido.MetaMessage("set_tempo", tempo=new_tempo, time=0))
-
-        carry_ticks = 0
-        active_notes: set[int] = set()
+    notes: list[tuple[int, int, int, int]] = []  # (start_tick, end_tick, pitch, velocity)
+    for track in mid.tracks:
+        abs_tick = 0
+        active: dict[int, tuple[int, int]] = {}
         for msg in track:
-            scaled_delta = int(round(msg.time * tempo_scale))
-            carry_ticks += scaled_delta
-
-            if msg.type == "set_tempo":
-                continue
-            if msg.type == "pitchwheel":
-                continue
+            abs_tick += int(round(msg.time * tempo_scale))
             if msg.type == "note_on" and msg.velocity > 0:
-                if msg.velocity < 28 or msg.note < 21 or msg.note > 108:
-                    continue
-                active_notes.add(msg.note)
+                if msg.note in active:
+                    st, vel = active.pop(msg.note)
+                    notes.append((st, abs_tick, msg.note, vel))
+                active[msg.note] = (abs_tick, msg.velocity)
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
-                if msg.note not in active_notes:
-                    continue
-                active_notes.discard(msg.note)
+                if msg.note in active:
+                    st, vel = active.pop(msg.note)
+                    notes.append((st, abs_tick, msg.note, vel))
+        for pitch, (st, vel) in active.items():
+            notes.append((st, abs_tick + min_dur_ticks, pitch, vel))
 
-            new_track.append(msg.copy(time=carry_ticks))
-            carry_ticks = 0
+    # Filter out ghost notes, out-of-piano-range notes, and tiny artifacts
+    filtered = [
+        (st, max(st + min_dur_ticks, en), pitch, vel)
+        for (st, en, pitch, vel) in notes
+        if vel >= 36 and 21 <= pitch <= 108 and (en - st) >= min_dur_ticks
+    ]
+    filtered.sort(key=lambda x: (x[0], x[2]))
 
-        out_mid.tracks.append(new_track)
+    # Deduplicate rapid same-pitch re-triggers and prevent same-pitch overlap
+    cleaned_by_pitch: dict[int, list[list[int]]] = {}
+    for st, en, pitch, vel in filtered:
+        bucket = cleaned_by_pitch.setdefault(pitch, [])
+        if bucket and (st - bucket[-1][0]) < dedup_gap_ticks:
+            # Keep whichever has higher velocity / longer duration
+            if vel > bucket[-1][3]:
+                bucket[-1] = [st, max(en, bucket[-1][1]), pitch, vel]
+            else:
+                bucket[-1][1] = max(bucket[-1][1], en)
+            continue
+        if bucket and bucket[-1][1] > st:
+            bucket[-1][1] = max(bucket[-1][0] + 1, st - 1)
+        bucket.append([st, en, pitch, vel])
+
+    events: list[tuple[int, int, int, int]] = []  # (tick, kind_order, pitch, velocity)
+    for bucket in cleaned_by_pitch.values():
+        for st, en, pitch, vel in bucket:
+            events.append((st, 1, pitch, vel))
+            events.append((en, 0, pitch, 0))  # note_off before note_on at same tick
+
+    events.sort(key=lambda x: (x[0], x[1], x[2]))
+
+    out_mid = mido.MidiFile(ticks_per_beat=ppq)
+    out_track = mido.MidiTrack()
+    out_track.append(mido.MetaMessage("set_tempo", tempo=new_tempo, time=0))
+
+    prev_tick = 0
+    for tick, kind_order, pitch, vel in events:
+        delta = max(0, tick - prev_tick)
+        prev_tick = tick
+        if kind_order == 1:
+            out_track.append(mido.Message("note_on", note=pitch, velocity=vel, time=delta))
+        else:
+            out_track.append(mido.Message("note_off", note=pitch, velocity=0, time=delta))
+
+    out_mid.tracks.append(out_track)
 
     with tempfile.NamedTemporaryFile(suffix=".mid", delete=False) as tmp_out:
         tmp_out_path = tmp_out.name

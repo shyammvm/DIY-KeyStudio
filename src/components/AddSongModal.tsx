@@ -81,12 +81,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
 
   const [copied, setCopied] = useState(false);
 
-  const isLocalHost =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1' ||
-      window.location.hostname.endsWith('.local'));
-  const canUseLocalYtMidi = import.meta.env.DEV && isLocalHost;
+  const canUseLocalYtMidi = import.meta.env.DEV;
 
   const stopPreview = useCallback(() => {
     for (const timerId of previewTimersRef.current) {
@@ -606,8 +601,8 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
                   <span>YouTube Piano → MIDI is Local-Only</span>
                 </div>
                 <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  Transcribing audio from YouTube piano videos uses <code>yt-dlp</code> and Spotify&apos;s{' '}
-                  <code>basic-pitch</code> AI model, so it runs locally on your own machine rather than on the hosted static site.
+                  Transcribing audio from YouTube piano videos uses <code>yt-dlp</code> and ByteDance&apos;s{' '}
+                  <code>piano-transcription-inference</code> AI model, so it runs locally on your own machine rather than on the hosted static site.
                 </p>
                 <a
                   href={README_YT_GUIDE_URL}
@@ -720,7 +715,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 <div style={{ fontSize: '12px', color: 'var(--text-secondary)', background: 'var(--bg-panel-alt)', padding: '10px 12px', borderRadius: '10px', lineHeight: 1.45 }}>
                   Paste a <strong>solo piano</strong> YouTube video URL. The local server downloads the audio with{' '}
-                  <code>yt-dlp</code> and transcribes piano notes using <code>basic-pitch</code>.
+                  <code>yt-dlp</code> and transcribes piano notes using <code>piano-transcription-inference</code>.
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <input
