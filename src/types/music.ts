@@ -56,6 +56,8 @@ export interface Lesson {
   focusRange: [number, number];
   /** Use flat spelling (Bb, Eb) instead of sharps (A#, D#) on sheet music & labels */
   useFlats?: boolean;
+  /** Optional relative path inside src/songs/ for folder-loaded songs */
+  sourceRelPath?: string;
   tip: string;
   events: LessonNoteEvent[];
 }

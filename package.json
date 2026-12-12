@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "yt-server": "sh -c 'if [ -x .venv-yt/bin/python3 ]; then exec .venv-yt/bin/python3 server/yt_midi_server.py; else exec python3 server/yt_midi_server.py; fi'"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, FileMusic, Plus, Upload, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, FileMusic, Loader2, Play, Plus, RefreshCw, Square, Upload, X, Youtube } from 'lucide-react';
 import type { Lesson } from '../types/music';
+import { audioEngine } from '../services/audioEngine';
 import {
+  arrayBufferToBase64,
+  encodeLessonToMidiBase64,
   formatLessonAsTsSnippet,
   parseMidiFile,
   parseSimpleSongText,
@@ -11,6 +14,25 @@ interface AddSongModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddLesson: (lesson: Lesson) => void;
+}
+
+const README_YT_GUIDE_URL =
+  'https://github.com/shyammvm/DIY-KeyStudio#youtube-piano-to-midi-local-only';
+
+interface YtHealthStatus {
+  ok: boolean;
+  ytdlp: boolean;
+  ffmpeg: boolean;
+  basicPitch: boolean;
+}
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
 }
 
 const DEFAULT_NOTE_TEMPLATE =
@@ -32,8 +54,9 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
   onClose,
   onAddLesson,
 }) => {
-  const [tab, setTab] = useState<'midi' | 'text'>('midi');
+  const [tab, setTab] = useState<'midi' | 'youtube' | 'text'>('midi');
   const [title, setTitle] = useState('My Practice Song');
+  const [titleEdited, setTitleEdited] = useState(false);
   const [bpm, setBpm] = useState(80);
   const [timeSig, setTimeSig] = useState<'4/4' | '3/4' | '2/4' | '6/8'>('4/4');
   const [useFlats, setUseFlats] = useState(false);
@@ -42,7 +65,104 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
   const [midiFileName, setMidiFileName] = useState<string | null>(null);
   const [midiParsed, setMidiParsed] = useState<Lesson | null>(null);
   const [midiError, setMidiError] = useState<string | null>(null);
+
+  const [ytUrl, setYtUrl] = useState('');
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytParsed, setYtParsed] = useState<Lesson | null>(null);
+  const [ytError, setYtError] = useState<string | null>(null);
+  const [ytHealth, setYtHealth] = useState<YtHealthStatus | null>(null);
+  const [ytHealthChecked, setYtHealthChecked] = useState(false);
+  const [ytStarting, setYtStarting] = useState(false);
+
+  const [rawMidiBase64, setRawMidiBase64] = useState<string | null>(null);
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [savingToFolder, setSavingToFolder] = useState(false);
+  const previewTimersRef = useRef<number[]>([]);
+
   const [copied, setCopied] = useState(false);
+
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.local'));
+  const canUseLocalYtMidi = import.meta.env.DEV && isLocalHost;
+
+  const stopPreview = useCallback(() => {
+    for (const timerId of previewTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    previewTimersRef.current = [];
+    audioEngine.stopAllNotes();
+    setIsPreviewPlaying(false);
+  }, []);
+
+  const resetForm = useCallback(() => {
+    stopPreview();
+    setTitle('My Practice Song');
+    setTitleEdited(false);
+    setBpm(80);
+    setTimeSig('4/4');
+    setUseFlats(false);
+    setNoteText(DEFAULT_NOTE_TEMPLATE);
+    setMidiFileName(null);
+    setMidiParsed(null);
+    setMidiError(null);
+    setYtUrl('');
+    setYtLoading(false);
+    setYtParsed(null);
+    setYtError(null);
+    setRawMidiBase64(null);
+    setSavingToFolder(false);
+    setCopied(false);
+  }, [stopPreview]);
+
+  const checkYtHealth = useCallback(async () => {
+    if (!canUseLocalYtMidi) return;
+    setYtHealthChecked(false);
+    try {
+      const res = await fetch('/api/yt-midi/health');
+      if (!res.ok) throw new Error('Server offline');
+      const data = (await res.json()) as YtHealthStatus;
+      setYtHealth(data);
+    } catch {
+      setYtHealth(null);
+    } finally {
+      setYtHealthChecked(true);
+    }
+  }, [canUseLocalYtMidi]);
+
+  const handleStartLocalServer = async () => {
+    if (!canUseLocalYtMidi || ytStarting) return;
+    setYtStarting(true);
+    try {
+      await fetch('/api/yt-midi/start', { method: 'POST' });
+      await new Promise((resolve) => window.setTimeout(resolve, 700));
+      await checkYtHealth();
+    } catch {
+      await checkYtHealth();
+    } finally {
+      setYtStarting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      resetForm();
+    } else {
+      stopPreview();
+    }
+  }, [isOpen, resetForm, stopPreview]);
+
+  useEffect(() => {
+    return () => stopPreview();
+  }, [stopPreview]);
+
+  useEffect(() => {
+    if (isOpen && tab === 'youtube' && canUseLocalYtMidi) {
+      void checkYtHealth();
+    }
+  }, [isOpen, tab, canUseLocalYtMidi, checkYtHealth]);
 
   const parsedTimeSig: [number, number] =
     timeSig === '3/4'
@@ -67,12 +187,80 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
 
   if (!isOpen) return null;
 
-  const activeLesson = tab === 'text' ? textResult.lesson : midiParsed;
-  const activeError = tab === 'text' ? textResult.error : midiError;
+  const activeLesson =
+    tab === 'text' ? textResult.lesson : tab === 'youtube' ? ytParsed : midiParsed;
+  const activeError =
+    tab === 'text' ? textResult.error : tab === 'youtube' ? ytError : midiError;
+
+  const applyParsedMidiLesson = (lesson: Lesson) => {
+    setBpm(lesson.defaultBpm);
+    const [num, den] = lesson.timeSignature;
+    if (num === 3 && den === 4) setTimeSig('3/4');
+    else if (num === 2 && den === 4) setTimeSig('2/4');
+    else if (num === 6 && den === 8) setTimeSig('6/8');
+    else setTimeSig('4/4');
+  };
+
+  const handleYoutubeTranscribe = async () => {
+    const trimmed = ytUrl.trim();
+    if (!trimmed) {
+      setYtError('Paste a YouTube piano video URL first.');
+      return;
+    }
+    setYtLoading(true);
+    setYtError(null);
+    setYtParsed(null);
+
+    try {
+      const response = await fetch('/api/yt-midi/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const data = (await response.json()) as {
+        title?: string;
+        midiBase64?: string;
+        error?: string;
+      };
+      if (!response.ok || !data.midiBase64) {
+        setYtError(data.error ?? 'Failed to transcribe YouTube video.');
+        return;
+      }
+
+      const detectedTitle = data.title?.trim() || 'YouTube Piano Song';
+      const shouldAutoFillTitle = !titleEdited || !title.trim();
+      const effectiveTitle = shouldAutoFillTitle ? detectedTitle : title;
+      if (shouldAutoFillTitle) {
+        setTitle(detectedTitle);
+      }
+
+      const buf = decodeBase64ToArrayBuffer(data.midiBase64);
+      const res = parseMidiFile(buf, {
+        title: effectiveTitle,
+        subtitle: 'Transcribed from YouTube (Local)',
+        level: 'Imported',
+        bpm,
+        timeSignature: parsedTimeSig,
+        useFlats,
+      });
+      if (res.error || !res.lesson) {
+        setYtError(res.error ?? 'Could not parse transcribed MIDI.');
+      } else {
+        setRawMidiBase64(data.midiBase64);
+        setYtParsed(res.lesson);
+        applyParsedMidiLesson(res.lesson);
+      }
+    } catch {
+      setYtError('Could not reach local YouTube-to-MIDI server. Start it with: npm run yt-server');
+    } finally {
+      setYtLoading(false);
+    }
+  };
 
   const handleMidiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
     setMidiFileName(file.name);
     setMidiError(null);
     setMidiParsed(null);
@@ -80,11 +268,13 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     try {
       const buf = await file.arrayBuffer();
       const baseTitle = file.name.replace(/\.(mid|midi)$/i, '');
-      if (title === 'My Practice Song' || !title.trim()) {
+      const shouldAutoFillTitle = !titleEdited || !title.trim();
+      const effectiveTitle = shouldAutoFillTitle ? baseTitle : title;
+      if (shouldAutoFillTitle) {
         setTitle(baseTitle);
       }
       const res = parseMidiFile(buf, {
-        title: title === 'My Practice Song' ? baseTitle : title,
+        title: effectiveTitle,
         level: 'Imported',
         bpm,
         timeSignature: parsedTimeSig,
@@ -93,21 +283,59 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
       if (res.error || !res.lesson) {
         setMidiError(res.error ?? 'Could not parse MIDI file.');
       } else {
+        setRawMidiBase64(arrayBufferToBase64(buf));
         setMidiParsed(res.lesson);
-        setBpm(res.lesson.defaultBpm);
-        const [num, den] = res.lesson.timeSignature;
-        if (num === 3 && den === 4) setTimeSig('3/4');
-        else if (num === 2 && den === 4) setTimeSig('2/4');
-        else if (num === 6 && den === 8) setTimeSig('6/8');
-        else setTimeSig('4/4');
+        applyParsedMidiLesson(res.lesson);
       }
     } catch {
       setMidiError('Failed to read the selected MIDI file.');
     }
   };
 
-  const handleAdd = () => {
-    if (!activeLesson) return;
+  const togglePreview = () => {
+    if (isPreviewPlaying) {
+      stopPreview();
+      return;
+    }
+    if (!activeLesson || activeLesson.events.length === 0) return;
+
+    stopPreview();
+    setIsPreviewPlaying(true);
+    const msPerBeat = 60000 / Math.max(30, bpm || activeLesson.defaultBpm || 80);
+    const baseBeat = activeLesson.events[0].startBeat;
+    let maxEndMs = 0;
+
+    for (const ev of activeLesson.events) {
+      const startMs = Math.max(0, (ev.startBeat - baseBeat) * msPerBeat);
+      const durMs = Math.max(80, ev.durationBeats * msPerBeat * 0.92);
+      const endMs = startMs + durMs;
+      if (endMs > maxEndMs) maxEndMs = endMs;
+
+      const onTimer = window.setTimeout(() => {
+        for (const midi of ev.notes) {
+          audioEngine.playNote(midi, 86, true);
+        }
+      }, startMs);
+
+      const offTimer = window.setTimeout(() => {
+        for (const midi of ev.notes) {
+          audioEngine.stopNote(midi);
+        }
+      }, endMs);
+
+      previewTimersRef.current.push(onTimer, offTimer);
+    }
+
+    const doneTimer = window.setTimeout(() => {
+      stopPreview();
+    }, maxEndMs + 150);
+    previewTimersRef.current.push(doneTimer);
+  };
+
+  const handleAdd = async () => {
+    if (!activeLesson || savingToFolder) return;
+    stopPreview();
+
     const finalLesson: Lesson = {
       ...activeLesson,
       title: title.trim() || activeLesson.title,
@@ -116,6 +344,33 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
       timeSignature: parsedTimeSig,
       useFlats,
     };
+
+    if (canUseLocalYtMidi) {
+      setSavingToFolder(true);
+      try {
+        const midiBase64 =
+          tab === 'text' || !rawMidiBase64
+            ? encodeLessonToMidiBase64(finalLesson)
+            : rawMidiBase64;
+        const res = await fetch('/api/songs/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: finalLesson.title, midiBase64 }),
+        });
+        if (res.ok) {
+          const saved = (await res.json()) as { relPath?: string };
+          if (saved.relPath) {
+            finalLesson.sourceRelPath = saved.relPath;
+            finalLesson.subtitle = `${finalLesson.events.length} steps • From src/songs/`;
+          }
+        }
+      } catch {
+        // Still add to current session if saving to disk fails
+      } finally {
+        setSavingToFolder(false);
+      }
+    }
+
     onAddLesson(finalLesson);
     onClose();
   };
@@ -191,7 +446,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', background: 'var(--bg-app)', padding: '4px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', background: 'var(--bg-app)', padding: '4px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
           <button
             onClick={() => setTab('midi')}
             style={{
@@ -208,6 +463,26 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
             Import .MID File
           </button>
           <button
+            onClick={() => setTab('youtube')}
+            style={{
+              padding: '8px',
+              borderRadius: '7px',
+              border: 'none',
+              background: tab === 'youtube' ? 'var(--bg-elevated)' : 'transparent',
+              color: tab === 'youtube' ? '#38bdf8' : 'var(--text-secondary)',
+              fontWeight: 700,
+              fontSize: '12.5px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '5px',
+            }}
+          >
+            <Youtube size={14} />
+            <span>YouTube → MIDI</span>
+          </button>
+          <button
             onClick={() => setTab('text')}
             style={{
               padding: '8px',
@@ -220,7 +495,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
               cursor: 'pointer',
             }}
           >
-            Type Note Names (Easy)
+            Type Note Names
           </button>
         </div>
 
@@ -230,7 +505,11 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
             <label style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>Song Title</label>
             <input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTitle(next);
+                setTitleEdited(next.trim() !== '');
+              }}
               style={{
                 padding: '7px 10px',
                 borderRadius: '8px',
@@ -307,8 +586,200 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
               }}
             />
           </div>
+        ) : tab === 'youtube' ? (
+          /* Tab 2: YouTube Piano Video -> MIDI (Local Only) */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {!canUseLocalYtMidi ? (
+              <div
+                style={{
+                  background: 'var(--bg-panel-alt)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  <Youtube size={18} color="#f87171" />
+                  <span>YouTube Piano → MIDI is Local-Only</span>
+                </div>
+                <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                  Transcribing audio from YouTube piano videos uses <code>yt-dlp</code> and Spotify&apos;s{' '}
+                  <code>basic-pitch</code> AI model, so it runs locally on your own machine rather than on the hosted static site.
+                </p>
+                <a
+                  href={README_YT_GUIDE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '9px 14px',
+                    borderRadius: '8px',
+                    background: 'linear-gradient(135deg, #0ea5e9, #38bdf8)',
+                    color: '#041220',
+                    fontWeight: 700,
+                    fontSize: '12.5px',
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>Clone &amp; Run Locally (README Guide)</span>
+                  <ExternalLink size={13} />
+                </a>
+              </div>
+            ) : !ytHealthChecked ? (
+              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', padding: '14px', background: 'var(--bg-panel-alt)', borderRadius: '10px' }}>
+                Checking local YouTube-to-MIDI server...
+              </div>
+            ) : !ytHealth || !ytHealth.ytdlp || !ytHealth.basicPitch || !ytHealth.ffmpeg ? (
+              <div
+                style={{
+                  background: 'var(--bg-panel-alt)',
+                  border: '1px solid rgba(251, 191, 36, 0.35)',
+                  borderRadius: '12px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#fcd34d' }}>
+                    {!ytHealth ? 'Local YouTube-to-MIDI server is not running' : 'Missing local transcription dependencies'}
+                  </span>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    {!ytHealth && (
+                      <button
+                        onClick={() => void handleStartLocalServer()}
+                        disabled={ytStarting}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '7px',
+                          border: 'none',
+                          background: 'linear-gradient(135deg, #0ea5e9, #38bdf8)',
+                          color: '#041220',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: ytStarting ? 'wait' : 'pointer',
+                        }}
+                      >
+                        {ytStarting ? 'Starting...' : 'Start Server'}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => void checkYtHealth()}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '7px',
+                        border: '1px solid var(--border-strong)',
+                        background: 'var(--bg-elevated)',
+                        color: 'var(--text-primary)',
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                </div>
+                {!ytHealth ? (
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    Start the local helper server in a second terminal:
+                    <pre style={{ margin: '6px 0 0', padding: '8px 10px', borderRadius: '8px', background: '#090d14', color: '#e2e8f0', fontSize: '12px', overflowX: 'auto' }}>
+                      npm run yt-server
+                    </pre>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    Missing:{' '}
+                    {[
+                      !ytHealth.ytdlp && 'yt-dlp',
+                      !ytHealth.basicPitch && 'basic-pitch',
+                      !ytHealth.ffmpeg && 'ffmpeg',
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                    . See the{' '}
+                    <a href={README_YT_GUIDE_URL} target="_blank" rel="noopener noreferrer" style={{ color: '#7dd3fc' }}>
+                      README setup guide
+                    </a>
+                    .
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', background: 'var(--bg-panel-alt)', padding: '10px 12px', borderRadius: '10px', lineHeight: 1.45 }}>
+                  Paste a <strong>solo piano</strong> YouTube video URL. The local server downloads the audio with{' '}
+                  <code>yt-dlp</code> and transcribes piano notes using <code>basic-pitch</code>.
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <input
+                    type="url"
+                    value={ytUrl}
+                    onChange={(e) => setYtUrl(e.target.value)}
+                    placeholder="https://www.youtube.com/watch?v=..."
+                    disabled={ytLoading}
+                    style={{
+                      flex: 1,
+                      padding: '8px 11px',
+                      borderRadius: '8px',
+                      background: 'var(--bg-app)',
+                      border: '1px solid var(--border-strong)',
+                      color: 'var(--text-primary)',
+                      fontSize: '13px',
+                    }}
+                  />
+                  <button
+                    onClick={() => void handleYoutubeTranscribe()}
+                    disabled={ytLoading || !ytUrl.trim()}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background:
+                        ytLoading || !ytUrl.trim()
+                          ? 'var(--bg-elevated)'
+                          : 'linear-gradient(135deg, #0ea5e9, #38bdf8)',
+                      color: ytLoading || !ytUrl.trim() ? 'var(--text-muted)' : '#041220',
+                      fontWeight: 700,
+                      fontSize: '12.5px',
+                      cursor: ytLoading || !ytUrl.trim() ? 'not-allowed' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {ytLoading ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>Transcribing...</span>
+                      </>
+                    ) : (
+                      <span>Get Notes</span>
+                    )}
+                  </button>
+                </div>
+                {ytLoading && (
+                  <div style={{ fontSize: '12px', color: '#7dd3fc' }}>
+                    Downloading audio &amp; transcribing piano notes (typically 20–60s depending on video length)...
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
-          /* Tab 2: MIDI File Upload */
+          /* Tab 3: MIDI File Upload */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <label
               style={{
@@ -414,32 +885,55 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
 
         {/* Permanent Save Tip */}
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', background: 'var(--bg-app)', padding: '9px 11px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
-          <strong>Want to keep a song permanently?</strong> Songs added here stay for your current session. You can also add songs permanently in{' '}
-          <code>src/data/lessons.ts</code> using <code>songSeq(...)</code> or click <strong>Copy JSON</strong> below.
+          <strong>Want to keep a song permanently?</strong> Copy any <code>.mid</code> / <code>.midi</code> file into{' '}
+          <code>src/songs/</code> — it loads automatically into your library (and stays there when built/deployed).
         </div>
 
         {/* Footer Buttons */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            onClick={handleCopyJson}
-            disabled={!activeLesson}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-strong)',
-              background: 'var(--bg-elevated)',
-              color: activeLesson ? 'var(--text-primary)' : 'var(--text-muted)',
-              fontSize: '12px',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: activeLesson ? 'pointer' : 'not-allowed',
-            }}
-          >
-            {copied ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
-            <span>{copied ? 'Copied!' : 'Copy Lesson JSON'}</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              onClick={togglePreview}
+              disabled={!activeLesson}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: isPreviewPlaying ? '1px solid rgba(251, 113, 133, 0.55)' : '1px solid rgba(56, 189, 248, 0.45)',
+                background: isPreviewPlaying ? 'rgba(251, 113, 133, 0.14)' : 'rgba(56, 189, 248, 0.12)',
+                color: !activeLesson ? 'var(--text-muted)' : isPreviewPlaying ? '#fda4af' : '#7dd3fc',
+                fontSize: '12px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: activeLesson ? 'pointer' : 'not-allowed',
+              }}
+            >
+              {isPreviewPlaying ? <Square size={13} /> : <Play size={13} />}
+              <span>{isPreviewPlaying ? 'Stop Preview' : 'Preview'}</span>
+            </button>
+
+            <button
+              onClick={handleCopyJson}
+              disabled={!activeLesson}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-elevated)',
+                color: activeLesson ? 'var(--text-primary)' : 'var(--text-muted)',
+                fontSize: '12px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: activeLesson ? 'pointer' : 'not-allowed',
+              }}
+            >
+              {copied ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
+              <span>{copied ? 'Copied!' : 'Copy Lesson JSON'}</span>
+            </button>
+          </div>
 
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
@@ -458,8 +952,8 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
               Cancel
             </button>
             <button
-              onClick={handleAdd}
-              disabled={!activeLesson}
+              onClick={() => void handleAdd()}
+              disabled={!activeLesson || savingToFolder}
               style={{
                 padding: '8px 16px',
                 borderRadius: '8px',

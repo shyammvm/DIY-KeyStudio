@@ -441,3 +441,82 @@ export function formatLessonAsTsSnippet(lesson: Lesson): string {
   return JSON.stringify(lesson, null, 2);
 }
 
+export function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary);
+}
+
+function writeVarLen(value: number): number[] {
+  let v = Math.max(0, Math.floor(value));
+  const out = [v & 0x7f];
+  while ((v >>= 7) > 0) {
+    out.unshift((v & 0x7f) | 0x80);
+  }
+  return out;
+}
+
+/**
+ * Encodes a Lesson into a Standard MIDI File (Format 0) base64 string.
+ */
+export function encodeLessonToMidiBase64(lesson: Lesson): string {
+  const ppq = 480;
+  const tempoUs = Math.round(60_000_000 / Math.max(30, lesson.defaultBpm || 80));
+
+  interface RawEvt {
+    tick: number;
+    bytes: number[];
+  }
+  const rawEvents: RawEvt[] = [
+    {
+      tick: 0,
+      bytes: [0xff, 0x51, 0x03, (tempoUs >> 16) & 0xff, (tempoUs >> 8) & 0xff, tempoUs & 0xff],
+    },
+  ];
+
+  for (const ev of lesson.events) {
+    const startTick = Math.max(0, Math.round(ev.startBeat * ppq));
+    const endTick = Math.max(startTick + 60, Math.round((ev.startBeat + ev.durationBeats) * ppq));
+    for (const midi of ev.notes) {
+      const note = Math.max(21, Math.min(108, midi));
+      rawEvents.push({ tick: startTick, bytes: [0x90, note, 88] });
+      rawEvents.push({ tick: endTick, bytes: [0x80, note, 0] });
+    }
+  }
+
+  rawEvents.sort((a, b) => a.tick - b.tick);
+
+  const trackBytes: number[] = [];
+  let prevTick = 0;
+  for (const re of rawEvents) {
+    const delta = Math.max(0, re.tick - prevTick);
+    prevTick = re.tick;
+    trackBytes.push(...writeVarLen(delta), ...re.bytes);
+  }
+  trackBytes.push(0x00, 0xff, 0x2f, 0x00); // End of track
+
+  const header = [
+    0x4d, 0x54, 0x68, 0x64, // MThd
+    0x00, 0x00, 0x00, 0x06, // length 6
+    0x00, 0x00, // format 0
+    0x00, 0x01, // 1 track
+    (ppq >> 8) & 0xff,
+    ppq & 0xff,
+  ];
+
+  const tLen = trackBytes.length;
+  const trackHeader = [
+    0x4d, 0x54, 0x72, 0x6b, // MTrk
+    (tLen >> 24) & 0xff,
+    (tLen >> 16) & 0xff,
+    (tLen >> 8) & 0xff,
+    tLen & 0xff,
+  ];
+
+  const smf = new Uint8Array([...header, ...trackHeader, ...trackBytes]);
+  return arrayBufferToBase64(smf.buffer);
+}
+

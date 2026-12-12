@@ -38,44 +38,51 @@ npm install
 npm run dev
 ```
 
-### 2. Add songs to `src/data/lessons.ts`
-Built-in lessons and songs live in the `LESSONS` array inside `src/data/lessons.ts`. Add a new object at the end of `LESSONS` using the `songSeq` helper:
+### 2. Drop `.mid` / `.midi` files into `src/songs/`
+Copy any `.mid` or `.midi` file into `src/songs/` (subfolders like `src/songs/Classical/Fur Elise.mid` work too). They are automatically discovered and bundled into the library — no `.ts` editing required!
 
-```ts
-  {
-    id: 'my-custom-song',
-    level: 'Beginner', // 'Beginner' | 'Intermediate' | 'Expert'
-    category: 'Repertoire',
-    module: '13. My Custom Songs',
-    title: 'My Song Title',
-    subtitle: 'Short description shown in the sidebar',
-    hand: 'both', // 'right' | 'left' | 'both'
-    timeSignature: [4, 4],
-    defaultBpm: 90,
-    minBpm: 50,
-    maxBpm: 140,
-    focusRange: [48, 76], // MIDI note range for Zoomed Keys (C3=48, C4=60, C5=72)
-    tip: 'Practice tip shown at the bottom of the screen.',
-    events: songSeq(
-      'my-custom-song',
-      // Syntax: NoteName:DurationInBeats | R:Duration for rests | + for chords
-      'C3+E4:1 G4:1 C5:2 | G2+D4:1 B4:1 G4:2 | C3+E4:0.5 G4:0.5 C5:1 R:2'
-    ),
-  },
-```
-
-- Single note length defaults to `1` beat (quarter note) if you omit `:duration`.
-- Use `0.5` for eighth notes, `2` for half notes, `4` for whole notes, `R:1` for rests.
-- Combine notes into chords with `+` (for example `C3+G3+E4+C5:2`).
-- If you want per-step finger numbers or hints, use `seq(...)` instead of `songSeq(...)` (see existing examples in `src/data/lessons.ts`).
+*(Optional: if you prefer authoring songs by hand in code, you can still add `songSeq(...)` entries to `src/data/lessons.ts`.)*
 
 ### 3. Build check & publish
 ```bash
 npm run build
-git add src/data/lessons.ts
+git add src/songs
 git commit -m "Add new songs"
 git push
 ```
 
 If you enable GitHub Pages in your repo (**Settings -> Pages -> Source: GitHub Actions**), `.github/workflows/deploy.yml` rebuilds and updates your live site automatically on every push to `main`.
+
+---
+
+## YouTube Piano to MIDI (Local Only)
+
+When running DIY Key Studio locally, you can paste a **solo piano** YouTube URL inside **Add or Import a Song -> YouTube -> MIDI** to transcribe its notes into a playable lesson. This feature is local-only (not available on the hosted GitHub Pages site) because it uses `yt-dlp` and Spotify's `basic-pitch` ML model on your machine.
+
+### 1. Prerequisites
+- **Node.js** & **npm**
+- **Python 3.10 or 3.11** (required for prebuilt `basic-pitch` wheels)
+- **ffmpeg** (`brew install ffmpeg` on macOS)
+
+### 2. Clone & install dependencies
+```bash
+git clone https://github.com/shyammvm/DIY-KeyStudio.git
+cd DIY-KeyStudio
+npm install
+
+# One-time Python setup for YouTube audio -> MIDI transcription
+python3.11 -m venv .venv-yt
+source .venv-yt/bin/activate
+pip install yt-dlp piano-transcription-inference torch
+```
+
+### 3. Run the app
+```bash
+npm run dev
+```
+`npm run dev` automatically starts the local YouTube-to-MIDI helper server in the background (or you can run `npm run yt-server` separately if needed).
+
+Open the local URL shown by Vite (e.g., `http://localhost:5173`), click **+ Add / Import Song**, open the **YouTube -> MIDI** tab, paste a solo piano YouTube URL, and click **Get Notes**.
+
+> **Tip:** Solo piano videos (live piano covers or Synthesia-style piano videos) transcribe much more cleanly than full-band tracks with vocals and drums.
 

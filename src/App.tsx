@@ -3,6 +3,7 @@ import {
   BookOpen,
   Compass,
   Flame,
+  FolderOpen,
   GraduationCap,
   Headphones,
   Infinity as InfinityIcon,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Square,
   Target,
+  Trash2,
   Usb,
   Volume2,
   VolumeX,
@@ -49,6 +51,8 @@ import {
   midiToNoteName,
 } from './utils/musicTheory';
 import { createInfiniteLesson, generateInfinitePhrase } from './utils/infiniteGenerator';
+import { loadFolderSongs } from './data/songsLoader';
+import { useWakeLock } from './utils/useWakeLock';
 import { FallingNotes } from './components/FallingNotes';
 import { HorizontalSplitHandle, VerticalHeightSlider } from './components/LayoutResizeControls';
 import { AddSongModal } from './components/AddSongModal';
@@ -111,10 +115,13 @@ const LEVEL_COLORS: Record<LessonLevel, { bg: string; text: string }> = {
 };
 
 export default function App() {
+  useWakeLock(true);
+
   // Curriculum & Filtering (Stateless — pure practice)
   const [activeSection, setActiveSection] = useState<'practice' | 'theory'>('practice');
   const [theoryTargetNotes, setTheoryTargetNotes] = useState<number[]>([]);
   const [customLessons, setCustomLessons] = useState<Lesson[]>([]);
+  const [folderLessons, setFolderLessons] = useState<Lesson[]>([]);
   const [addSongOpen, setAddSongOpen] = useState<boolean>(false);
   const [selectedLessonId, setSelectedLessonId] = useState<string>(LESSONS[0].id);
   const [levelFilter, setLevelFilter] = useState<'All' | LessonLevel>('All');
@@ -128,7 +135,25 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [notationView, setNotationView] = useState<NotationViewMode>('both');
 
-  const allLessons = useMemo(() => [...customLessons, ...LESSONS], [customLessons]);
+  useEffect(() => {
+    let cancelled = false;
+    void loadFolderSongs().then((songs) => {
+      if (!cancelled) setFolderLessons(songs);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const allLessons = useMemo(() => {
+    const customRelPaths = new Set(
+      customLessons.map((l) => l.sourceRelPath).filter((p): p is string => Boolean(p))
+    );
+    const dedupedFolder = folderLessons.filter(
+      (l) => !l.sourceRelPath || !customRelPaths.has(l.sourceRelPath)
+    );
+    return [...customLessons, ...dedupedFolder, ...LESSONS];
+  }, [customLessons, folderLessons]);
 
   const rawLesson: Lesson = useMemo(
     () =>
@@ -447,8 +472,51 @@ export default function App() {
     }
   };
 
+  const canManageSongsFolder =
+    import.meta.env.DEV &&
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.local'));
+
+  const handleOpenSongsFolder = async () => {
+    if (!canManageSongsFolder) return;
+    try {
+      await fetch('/api/songs/open-folder', { method: 'POST' });
+    } catch {
+      // ignore if dev server endpoint is unavailable
+    }
+  };
+
+  const handleDeleteImportedLesson = async (item: Lesson) => {
+    if (item.sourceRelPath && canManageSongsFolder) {
+      try {
+        await fetch('/api/songs/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ relPath: item.sourceRelPath }),
+        });
+      } catch {
+        // still remove from UI list
+      }
+    }
+    const remainingCustom = customLessons.filter((l) => l.id !== item.id);
+    const remainingFolder = folderLessons.filter(
+      (l) => l.id !== item.id && (!item.sourceRelPath || l.sourceRelPath !== item.sourceRelPath)
+    );
+    setCustomLessons(remainingCustom);
+    setFolderLessons(remainingFolder);
+
+    if (selectedLessonId === item.id) {
+      const nextFallback = [...remainingCustom, ...remainingFolder, ...LESSONS][0];
+      if (nextFallback) {
+        handleSelectLesson(nextFallback.id, [...remainingCustom, ...remainingFolder, ...LESSONS]);
+      }
+    }
+  };
+
   const handleAddCustomLesson = (newLesson: Lesson) => {
-    const nextList = [newLesson, ...customLessons, ...LESSONS];
+    const nextList = [newLesson, ...customLessons, ...folderLessons, ...LESSONS];
     setCustomLessons((prev) => [newLesson, ...prev]);
     setLevelFilter('All');
     setHandFilter('all');
@@ -456,7 +524,7 @@ export default function App() {
   };
 
   const handleLaunchTheoryLesson = (newLesson: Lesson) => {
-    const nextList = [newLesson, ...customLessons, ...LESSONS];
+    const nextList = [newLesson, ...customLessons, ...folderLessons, ...LESSONS];
     setCustomLessons((prev) => [newLesson, ...prev]);
     setActiveSection('practice');
     setLevelFilter('All');
@@ -753,9 +821,14 @@ export default function App() {
           demoPlayedIdsRef.current.clear();
           setCurrentStepIndex(0);
           stepIndexRef.current = 0;
-          const loopStart = curMode === 'demo' ? -1 : 0;
-          setCurrentBeat(loopStart);
-          currentBeatRef.current = loopStart;
+          const beatsPerBar = curLesson.timeSignature[0];
+          setCountInBeatsLeft(beatsPerBar);
+          setCurrentBeat(-beatsPerBar);
+          currentBeatRef.current = -beatsPerBar;
+          setFeedbackBanner({
+            text: `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
+            tone: 'good',
+          });
           return;
         }
         setIsPlaying(false);
@@ -798,17 +871,19 @@ export default function App() {
             tone: 'good',
           });
         } else {
-          // Metronome or Adaptive seamless restart
+          // Metronome or Adaptive loop restart with a full count-in bar
           setPerformances({});
           performancesRef.current = {};
           setWrongNoteCount(0);
           wrongCountRef.current = 0;
           setCurrentStepIndex(0);
           stepIndexRef.current = 0;
-          setCurrentBeat(0);
-          currentBeatRef.current = 0;
+          const beatsPerBar = curLesson.timeSignature[0];
+          setCountInBeatsLeft(beatsPerBar);
+          setCurrentBeat(-beatsPerBar);
+          currentBeatRef.current = -beatsPerBar;
           setFeedbackBanner({
-            text: 'Rep complete! Looping seamlessly...',
+            text: `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
             tone: 'good',
           });
         }
@@ -1397,8 +1472,8 @@ export default function App() {
         if (curMode === 'demo' || isWaitAuto) setActiveNotes(new Set());
         finalizeSession(performancesRef.current, wrongCountRef.current);
         if (loopEnabledRef.current && (curMode === 'metronome' || curMode === 'adaptive')) {
-          lastTriggeredBeatInt = -1;
-        } else if (!loopEnabledRef.current) {
+          lastTriggeredBeatInt = Math.floor(currentBeatRef.current) - 1;
+        } else {
           return;
         }
       }
@@ -1819,10 +1894,8 @@ export default function App() {
               width: '300px',
               flexShrink: 0,
               borderRight: '1px solid var(--border-subtle)',
-              background: 'rgba(15, 20, 31, 0.78)',
-              padding: '10px',
-              overflowY: 'auto',
-              maxHeight: 'calc(100vh - 42px)',
+              background: 'rgba(15, 20, 24, 0.92)',
+              backdropFilter: 'blur(8px)',
               display: 'flex',
               flexDirection: 'column',
               gap: '9px',
@@ -1838,28 +1911,49 @@ export default function App() {
               </span>
             </div>
 
-            {/* Add / Import Song button */}
-            <button
-              onClick={() => setAddSongOpen(true)}
-              style={{
-                width: '100%',
-                padding: '9px 12px',
-                borderRadius: '9px',
-                border: '1px dashed rgba(56, 189, 248, 0.55)',
-                background: 'rgba(56, 189, 248, 0.09)',
-                color: '#7dd3fc',
-                fontSize: '12.5px',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '7px',
-                cursor: 'pointer',
-              }}
-            >
-              <Plus size={15} />
-              <span>Add / Import Song (.mid or Notes)</span>
-            </button>
+            {/* Add / Import Song + Open Folder */}
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                onClick={() => setAddSongOpen(true)}
+                style={{
+                  flex: 1,
+                  padding: '9px 10px',
+                  borderRadius: '9px',
+                  border: '1px dashed rgba(56, 189, 248, 0.55)',
+                  background: 'rgba(56, 189, 248, 0.09)',
+                  color: '#7dd3fc',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Plus size={15} />
+                <span>Add / Import Song</span>
+              </button>
+              {canManageSongsFolder && (
+                <button
+                  onClick={() => void handleOpenSongsFolder()}
+                  title="Open src/songs/ folder to manage .mid files"
+                  style={{
+                    padding: '9px 10px',
+                    borderRadius: '9px',
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg-panel)',
+                    color: 'var(--text-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <FolderOpen size={15} />
+                </button>
+              )}
+            </div>
 
             {/* Quick Launch: Infinite Practice across 3 levels */}
             <div
@@ -1994,6 +2088,37 @@ export default function App() {
                         <span style={{ fontSize: '12.5px', fontWeight: 700, lineHeight: 1.25 }}>
                           {item.title}
                         </span>
+                        {item.level === 'Imported' && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            title={item.sourceRelPath ? 'Delete song file from src/songs/' : 'Remove imported song'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteImportedLesson(item);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void handleDeleteImportedLesson(item);
+                              }
+                            }}
+                            style={{
+                              padding: '2px 4px',
+                              borderRadius: '5px',
+                              color: '#fca5a5',
+                              background: 'rgba(239, 68, 68, 0.12)',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </span>
+                        )}
                       </div>
                       <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
                         {item.subtitle}
@@ -2308,7 +2433,7 @@ export default function App() {
                   {mode !== 'infinite' && (
                     <button
                       onClick={() => setLoopEnabled((v) => !v)}
-                      title="Auto-repeat this drill continuously for muscle memory"
+                      title="Auto-repeat this drill with a count-in bar before every repeat"
                       style={{
                         padding: '5px 9px',
                         borderRadius: '7px',
@@ -2678,11 +2803,11 @@ export default function App() {
                   {liveChord
                     ? liveChord
                     : activeNotes.size > 0
-                      ? Array.from(activeNotes)
-                          .sort((a, b) => a - b)
-                          .map((n) => midiToNoteName(n, Boolean(lesson.useFlats)))
-                          .join('  •  ')
-                      : 'Play your MIDI Keyboard'}
+                          ? Array.from(activeNotes)
+                              .sort((a, b) => a - b)
+                              .map((n) => midiToNoteName(n, Boolean(lesson.useFlats)))
+                              .join('  •  ')
+                          : 'Play your MIDI Keyboard'}
                 </div>
               </div>
               <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', maxWidth: '460px' }}>
