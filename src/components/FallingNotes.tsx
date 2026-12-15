@@ -16,6 +16,7 @@ interface FallingNotesProps {
   minMidi: number;
   maxMidi: number;
   activeNotes: Set<number>;
+  showFingering?: boolean;
   height?: number;
   expanded?: boolean;
   onToggleExpand?: () => void;
@@ -36,6 +37,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
   minMidi,
   maxMidi,
   activeNotes,
+  showFingering = true,
   height,
   expanded = false,
   onToggleExpand,
@@ -510,26 +512,30 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                       <div
                         style={{
                           display: 'flex',
+                          flexDirection: isCompactKeys && finger && showFingering ? 'column' : 'row',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          gap: '2px',
+                          gap: isCompactKeys ? '1px' : '2px',
                           color: textColor,
                           fontWeight: 800,
-                          fontSize: isCompactKeys ? '8.5px' : '10px',
+                          fontSize: isCompactKeys ? '8px' : '10px',
                           lineHeight: 1,
                           whiteSpace: 'nowrap',
                         }}
                       >
                         {!isCompactKeys && <span>{noteLabel}</span>}
-                        {isCompactKeys && !black && <span>{noteLabel.replace(/\d/, '')}</span>}
-                        {finger && barHeight >= 24 && !isCompactKeys && (
+                        {isCompactKeys && !black && (!showFingering || !finger || barHeight >= 28) && (
+                          <span>{noteLabel.replace(/\d/, '')}</span>
+                        )}
+                        {showFingering && finger && barHeight >= 18 && (
                           <span
                             style={{
-                              fontSize: '8.5px',
-                              padding: '1px 3px',
+                              fontSize: isCompactKeys ? '7.5px' : '8.5px',
+                              padding: isCompactKeys ? '0.5px 2.5px' : '1px 3.5px',
                               borderRadius: '999px',
-                              background: 'rgba(15, 23, 42, 0.68)',
+                              background: 'rgba(15, 23, 42, 0.78)',
                               color: '#f8fafc',
+                              lineHeight: 1.1,
                             }}
                           >
                             {finger}

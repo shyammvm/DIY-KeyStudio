@@ -10,6 +10,8 @@ interface SheetMusicProps {
   currentBeat: number;
   activeNotes: Set<number>;
   performances: Record<string, EventPerformance>;
+  showFingering?: boolean;
+  onToggleFingering?: () => void;
   height?: number;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
@@ -94,6 +96,8 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
   currentBeat,
   activeNotes,
   performances,
+  showFingering: controlledShowFingering,
+  onToggleFingering,
   height = 186,
   isExpanded = false,
   onToggleExpand,
@@ -105,7 +109,9 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
   const metrics = useMemo(() => getStaffMetrics(svgHeight), [svgHeight]);
   const { scale, stepPx, trebleE4Y, bassA3Y, topStaffEdgeY, bottomStaffEdgeY, labelY } = metrics;
   const [showNoteNames, setShowNoteNames] = useState<boolean>(lesson.level === 'Beginner');
-  const [showFingers, setShowFingers] = useState<boolean>(true);
+  const [localShowFingers, setLocalShowFingers] = useState<boolean>(true);
+  const showFingers = controlledShowFingering ?? localShowFingers;
+  const toggleFingers = onToggleFingering ?? (() => setLocalShowFingers((v) => !v));
   const dragRef = useRef<{ startX: number; startOffset: number; moved: boolean } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
@@ -318,7 +324,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
             </button>
 
             <button
-              onClick={() => setShowFingers((v) => !v)}
+              onClick={toggleFingers}
               style={{
                 padding: '2px 7px',
                 borderRadius: '5px',
@@ -700,20 +706,22 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                                 <circle cx={cx + 9.5} cy={p.y - 1.5} r={2} fill={color} />
                               )}
 
-                              {showFingers && p.finger && (pIdx === 0 || pIdx === positions.length - 1) && (
+                              {showFingers && p.finger && (
                                 <text
-                                  x={cx}
+                                  x={pIdx > 0 && pIdx < positions.length - 1 ? cx + 11 : cx}
                                   y={
-                                    clef === 'treble'
-                                      ? stemUp
-                                        ? p.y + 12
-                                        : p.y - 8
-                                      : p.y + 12
+                                    pIdx > 0 && pIdx < positions.length - 1
+                                      ? p.y + 3
+                                      : clef === 'treble'
+                                        ? stemUp
+                                          ? p.y + 12
+                                          : p.y - 8
+                                        : p.y + 12
                                   }
                                   fill="#fbbf24"
                                   fontSize="9"
                                   fontWeight="800"
-                                  textAnchor="middle"
+                                  textAnchor={pIdx > 0 && pIdx < positions.length - 1 ? 'start' : 'middle'}
                                 >
                                   {p.finger}
                                 </text>

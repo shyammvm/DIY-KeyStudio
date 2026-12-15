@@ -8,6 +8,8 @@ interface PianoKeyboardProps {
   activeNotes: Set<number>;
   targetNotes: number[];
   targetFingers?: FingerNumber[];
+  targetHands?: Array<'left' | 'right'>;
+  showFingering?: boolean;
   wrongNotes: Set<number>;
   hitNotes: Set<number>;
   labelMode: KeyLabelMode;
@@ -77,6 +79,8 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
   activeNotes,
   targetNotes,
   targetFingers,
+  targetHands,
+  showFingering = true,
   wrongNotes,
   hitNotes,
   labelMode,
@@ -91,14 +95,15 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
   );
 
   const targetFingerMap = useMemo(() => {
-    const map = new Map<number, FingerNumber>();
+    const map = new Map<number, { finger: FingerNumber; hand: 'left' | 'right' }>();
     targetNotes.forEach((n, idx) => {
       if (targetFingers && targetFingers[idx]) {
-        map.set(n, targetFingers[idx]);
+        const hand = targetHands?.[idx] ?? (n < 60 ? 'left' : 'right');
+        map.set(n, { finger: targetFingers[idx], hand });
       }
     });
     return map;
-  }, [targetNotes, targetFingers]);
+  }, [targetNotes, targetFingers, targetHands]);
 
   const totalWhites = whiteKeys.length;
   const isCompact = totalWhites > 24;
@@ -198,7 +203,8 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
         <div style={{ display: 'flex', width: '100%', height: '100%' }}>
           {whiteKeys.map((midi) => {
             const isTarget = targetNotes.includes(midi);
-            const finger = targetFingerMap.get(midi);
+            const fingerInfo = targetFingerMap.get(midi);
+            const fingerColor = fingerInfo?.hand === 'left' ? '#c4b5fd' : '#38bdf8';
             const isMiddleC = midi === 60;
             const noteName = midiToNoteName(midi);
 
@@ -233,15 +239,16 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
                 }}
               >
                 {/* Finger badge for target note */}
-                {isTarget && finger && (
+                {showFingering && isTarget && fingerInfo && (
                   <div
+                    title={`${fingerInfo.hand === 'left' ? 'Left' : 'Right'} hand finger ${fingerInfo.finger}`}
                     style={{
                       width: isCompact ? '18px' : '24px',
                       height: isCompact ? '18px' : '24px',
                       borderRadius: '999px',
                       background: '#0f172a',
-                      color: '#38bdf8',
-                      border: '2px solid #38bdf8',
+                      color: fingerColor,
+                      border: `2px solid ${fingerColor}`,
                       fontSize: isCompact ? '10px' : '12px',
                       fontWeight: 700,
                       display: 'flex',
@@ -251,7 +258,7 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
                       boxShadow: '0 2px 6px rgba(0,0,0,0.45)',
                     }}
                   >
-                    {finger}
+                    {fingerInfo.finger}
                   </div>
                 )}
 
@@ -294,7 +301,8 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
         {blackKeys.map(({ midi, leftWhiteIndex }) => {
           if (leftWhiteIndex < 0) return null;
           const isTarget = targetNotes.includes(midi);
-          const finger = targetFingerMap.get(midi);
+          const fingerInfo = targetFingerMap.get(midi);
+          const fingerColor = fingerInfo?.hand === 'left' ? '#c4b5fd' : '#38bdf8';
           const noteName = midiToNoteName(midi);
 
           return (
@@ -333,15 +341,16 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
                 paddingBottom: '6px',
               }}
             >
-              {isTarget && finger && (
+              {showFingering && isTarget && fingerInfo && (
                 <div
+                  title={`${fingerInfo.hand === 'left' ? 'Left' : 'Right'} hand finger ${fingerInfo.finger}`}
                   style={{
                     width: isCompact ? '15px' : '20px',
                     height: isCompact ? '15px' : '20px',
                     borderRadius: '999px',
                     background: '#0f172a',
-                    color: '#38bdf8',
-                    border: '1.5px solid #38bdf8',
+                    color: fingerColor,
+                    border: `1.5px solid ${fingerColor}`,
                     fontSize: isCompact ? '9px' : '11px',
                     fontWeight: 700,
                     display: 'flex',
@@ -350,7 +359,7 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
                     marginBottom: '3px',
                   }}
                 >
-                  {finger}
+                  {fingerInfo.finger}
                 </div>
               )}
               {labelMode === 'all' && !isCompact && (

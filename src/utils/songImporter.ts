@@ -1,4 +1,5 @@
 import type { Hand, Lesson, LessonNoteEvent, LessonLevel } from '../types/music';
+import { assignFingeringToEvents } from './fingering';
 import { KEYBOARD_61_MAX_MIDI, KEYBOARD_61_MIN_MIDI, noteNameToMidi } from './musicTheory';
 
 export interface CustomSongOptions {
@@ -108,7 +109,7 @@ export function parseSimpleSongText(
     focusRange: computeFocusRange(events),
     useFlats: options.useFlats,
     tip: 'Custom song loaded for this session. Try Wait Mode first, then Metronome Flow!',
-    events,
+    events: assignFingeringToEvents(events),
   };
 
   return { lesson };
@@ -428,7 +429,7 @@ export function parseMidiFile(
     focusRange: computeFocusRange(events),
     useFlats: options.useFlats,
     tip: 'Imported MIDI song ready for practice. Start with Wait Mode to learn the notes, then try Metronome Flow!',
-    events,
+    events: assignFingeringToEvents(events),
   };
 
   return { lesson };
