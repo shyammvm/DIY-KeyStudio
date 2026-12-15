@@ -32,7 +32,7 @@ export interface LessonNoteEvent {
   /** Duration in beats (e.g. 1 = quarter, 2 = half, 4 = whole, 0.5 = eighth) */
   durationBeats: number;
   /** Suggested finger numbers matching `notes` array order */
-  fingers?: FingerNumber[];
+  fingers?: (FingerNumber | undefined)[];
   hand: Hand;
   /** Optional beginner/technique hint for this specific step */
   hint?: string;

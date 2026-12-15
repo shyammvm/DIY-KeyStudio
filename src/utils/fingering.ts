@@ -6,9 +6,12 @@ function clampFinger(n: number): FingerNumber {
   return n as FingerNumber;
 }
 
-function estimateChordFingers(sortedMidis: number[], hand: 'left' | 'right'): FingerNumber[] {
+const MAX_ONE_HAND_CHORD_SPAN = 14; // Major 9th — anything wider cannot be played by one hand simultaneously
+
+function estimateCompactChordFingers(sortedMidis: number[], hand: 'left' | 'right'): FingerNumber[] {
   const count = sortedMidis.length;
   if (count === 0) return [];
+  if (count === 1) return [hand === 'right' ? 1 : 5];
 
   if (count === 2) {
     const span = sortedMidis[1] - sortedMidis[0];
@@ -41,11 +44,40 @@ function estimateChordFingers(sortedMidis: number[], hand: 'left' | 'right'): Fi
     return hand === 'right' ? [1, 2, 3, 5] : [5, 3, 2, 1];
   }
 
-  return sortedMidis.map((_, idx) => {
-    const ratio = idx / Math.max(1, count - 1);
-    const f = hand === 'right' ? Math.round(1 + ratio * 4) : Math.round(5 - ratio * 4);
-    return clampFinger(f);
-  });
+  return hand === 'right' ? [1, 2, 3, 4, 5] : [5, 4, 3, 2, 1];
+}
+
+function estimateChordFingers(
+  sortedMidis: number[],
+  hand: 'left' | 'right'
+): Array<FingerNumber | undefined> {
+  const count = sortedMidis.length;
+  if (count === 0) return [];
+  if (count <= 5 && sortedMidis[count - 1] - sortedMidis[0] <= MAX_ONE_HAND_CHORD_SPAN) {
+    return estimateCompactChordFingers(sortedMidis, hand);
+  }
+
+  // Dense or wide transcribed chord: finger the largest playable cluster (<= 5 notes, <= 12 semitones)
+  let bestStart = 0;
+  let bestEnd = 0;
+  for (let i = 0; i < count; i++) {
+    let j = i;
+    while (j + 1 < count && j + 1 - i < 5 && sortedMidis[j + 1] - sortedMidis[i] <= 12) {
+      j++;
+    }
+    if (j - i > bestEnd - bestStart) {
+      bestStart = i;
+      bestEnd = j;
+    }
+  }
+
+  const clusterFingers = estimateCompactChordFingers(
+    sortedMidis.slice(bestStart, bestEnd + 1),
+    hand
+  );
+  return sortedMidis.map((_, idx) =>
+    idx >= bestStart && idx <= bestEnd ? clusterFingers[idx - bestStart] : undefined
+  );
 }
 
 function offsetToFingerRight(semitonesFromThumb: number): FingerNumber {
@@ -81,6 +113,7 @@ export function assignFingeringToEvents(events: LessonNoteEvent[]): LessonNoteEv
       // Update tracking state from explicit fingerings so subsequent events stay coherent
       ev.notes.forEach((midi, idx) => {
         const f = ev.fingers![idx];
+        if (!f) return;
         const isLeft = ev.hand === 'left' || (ev.hand === 'both' && midi < 60);
         if (isLeft) {
           lhThumbMidi = midi + (f - 1) * 2;
@@ -105,7 +138,7 @@ export function assignFingeringToEvents(events: LessonNoteEvent[]): LessonNoteEv
       else rhIndices.push(idx);
     });
 
-    const resultFingers: FingerNumber[] = new Array(ev.notes.length).fill(1);
+    const resultFingers: Array<FingerNumber | undefined> = new Array(ev.notes.length).fill(undefined);
 
     // Process Right Hand notes
     if (rhIndices.length > 1) {
@@ -117,9 +150,13 @@ export function assignFingeringToEvents(events: LessonNoteEvent[]): LessonNoteEv
       sorted.forEach((origIdx, pos) => {
         resultFingers[origIdx] = chordFingers[pos];
       });
-      rhThumbMidi = ev.notes[sorted[0]];
-      prevRhMidi = ev.notes[sorted[sorted.length - 1]];
-      prevRhFinger = chordFingers[chordFingers.length - 1];
+      const firstFingerIdx = chordFingers.findIndex((f) => f !== undefined);
+      const lastFingerIdx = chordFingers.length - 1 - [...chordFingers].reverse().findIndex((f) => f !== undefined);
+      if (firstFingerIdx >= 0) {
+        rhThumbMidi = ev.notes[sorted[firstFingerIdx]];
+        prevRhMidi = ev.notes[sorted[lastFingerIdx]];
+        prevRhFinger = chordFingers[lastFingerIdx] ?? null;
+      }
     } else if (rhIndices.length === 1) {
       const idx = rhIndices[0];
       const midi = ev.notes[idx];
@@ -179,9 +216,13 @@ export function assignFingeringToEvents(events: LessonNoteEvent[]): LessonNoteEv
       sorted.forEach((origIdx, pos) => {
         resultFingers[origIdx] = chordFingers[pos];
       });
-      lhThumbMidi = ev.notes[sorted[sorted.length - 1]];
-      prevLhMidi = ev.notes[sorted[0]];
-      prevLhFinger = chordFingers[0];
+      const firstFingerIdx = chordFingers.findIndex((f) => f !== undefined);
+      const lastFingerIdx = chordFingers.length - 1 - [...chordFingers].reverse().findIndex((f) => f !== undefined);
+      if (firstFingerIdx >= 0) {
+        lhThumbMidi = ev.notes[sorted[lastFingerIdx]];
+        prevLhMidi = ev.notes[sorted[firstFingerIdx]];
+        prevLhFinger = chordFingers[firstFingerIdx] ?? null;
+      }
     } else if (lhIndices.length === 1) {
       const idx = lhIndices[0];
       const midi = ev.notes[idx];

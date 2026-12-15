@@ -7,7 +7,7 @@ interface PianoKeyboardProps {
   maxMidi?: number;
   activeNotes: Set<number>;
   targetNotes: number[];
-  targetFingers?: FingerNumber[];
+  targetFingers?: (FingerNumber | undefined)[];
   targetHands?: Array<'left' | 'right'>;
   showFingering?: boolean;
   wrongNotes: Set<number>;

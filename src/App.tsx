@@ -182,8 +182,8 @@ export default function App() {
           .filter(({ n }) => (handPracticeFilter === 'left' ? n < 60 : n >= 60));
 
         if (paired.length === 0) return null;
-        const nextFingers = paired.every((p) => p.f !== undefined)
-          ? paired.map((p) => p.f!)
+        const nextFingers = paired.some((p) => p.f !== undefined)
+          ? paired.map((p) => p.f)
           : undefined;
 
         return {
@@ -2871,23 +2871,25 @@ export default function App() {
                     <strong style={{ color: '#38bdf8' }}>
                       {targetNotes.map((n) => midiToNoteName(n, Boolean(lesson.useFlats))).join(' + ')}
                     </strong>
-                    {showFingering && targetFingers && targetFingers.length > 0 && (
+                    {showFingering && targetFingers && targetFingers.some((f) => f !== undefined) && (
                       <>
                         {' '}• Finger{' '}
                         <strong style={{ color: '#f8fafc' }}>
-                          {targetFingers.map((f, idx) => {
-                            const h = targetHands?.[idx];
-                            const showHandPrefix = lesson.hand === 'both' && h;
-                            return (
-                              <span
-                                key={idx}
-                                style={{ color: h === 'left' ? '#c4b5fd' : '#7dd3fc' }}
-                              >
-                                {idx > 0 ? '-' : ''}
-                                {showHandPrefix ? `${h === 'left' ? 'L' : 'R'}${f}` : f}
-                              </span>
-                            );
-                          })}
+                          {targetFingers
+                            .map((f, idx) => ({ f, h: targetHands?.[idx], idx }))
+                            .filter((item): item is { f: NonNullable<typeof item.f>; h: 'left' | 'right' | undefined; idx: number } => item.f !== undefined)
+                            .map((item, visibleIdx) => {
+                              const showHandPrefix = lesson.hand === 'both' && item.h;
+                              return (
+                                <span
+                                  key={item.idx}
+                                  style={{ color: item.h === 'left' ? '#c4b5fd' : '#7dd3fc' }}
+                                >
+                                  {visibleIdx > 0 ? '-' : ''}
+                                  {showHandPrefix ? `${item.h === 'left' ? 'L' : 'R'}${item.f}` : item.f}
+                                </span>
+                              );
+                            })}
                         </strong>
                       </>
                     )}
