@@ -9,7 +9,9 @@ beat-grid alignment and rhythmic quantization.
 from __future__ import annotations
 
 import base64
+import contextlib
 import glob
+import io
 import json
 import os
 import re
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -26,6 +29,48 @@ YOUTUBE_HOST_RE = re.compile(r"(^|\.)(youtube\.com|youtu\.be)$", re.IGNORECASE)
 
 _TRANSKUN_MODEL = None
 _PIANO_TRANSCRIBER = None
+_LOG_LOCK = threading.Lock()
+_TRANSCRIBE_LOGS: list[str] = []
+_TRANSCRIBE_BUSY = False
+
+
+def reset_logs() -> None:
+    with _LOG_LOCK:
+        _TRANSCRIBE_LOGS.clear()
+
+
+def append_log(message: str) -> None:
+    msg = str(message).strip()
+    if not msg:
+        return
+    with _LOG_LOCK:
+        _TRANSCRIBE_LOGS.append(msg)
+        if len(_TRANSCRIBE_LOGS) > 200:
+            del _TRANSCRIBE_LOGS[: len(_TRANSCRIBE_LOGS) - 200]
+
+
+class _LogTee(io.TextIOBase):
+    """Forwards stdout lines to both the original stream and the live log buffer."""
+
+    def __init__(self, orig_stream: io.TextIOBase) -> None:
+        self._orig = orig_stream
+        self._buf = ""
+
+    def write(self, s: str) -> int:
+        self._orig.write(s)
+        self._buf += s
+        while "\n" in self._buf or "\r" in self._buf:
+            sep_idx = min(
+                [i for i in (self._buf.find("\n"), self._buf.find("\r")) if i != -1]
+            )
+            line = self._buf[:sep_idx].strip()
+            self._buf = self._buf[sep_idx + 1 :]
+            if line:
+                append_log(line)
+        return len(s)
+
+    def flush(self) -> None:
+        self._orig.flush()
 
 
 def find_executable(name: str) -> str | None:
@@ -244,18 +289,31 @@ def clean_and_retempo_midi(
     ppq = mid.ticks_per_beat or 480
     new_tempo = mido.bpm2tempo(bpm)
 
-    # Extract notes in real-world seconds, honoring any tempo events in the raw MIDI.
+    # Extract notes in real-world seconds, honoring tempo events and CC64 sustain pedal.
     notes_sec: list[tuple[float, float, int, int]] = []  # (start_sec, end_sec, pitch, velocity)
+    max_sustain_sec = 4.5
     for track in mid.tracks:
         cur_tempo = 500000  # default 120 BPM
         cur_sec = 0.0
+        pedal_down = False
         active: dict[int, tuple[float, int]] = {}
+        sustained: dict[int, tuple[float, int]] = {}
         for msg in track:
             if msg.time > 0:
                 cur_sec += mido.tick2second(msg.time, ppq, cur_tempo)
             if msg.type == "set_tempo":
                 cur_tempo = msg.tempo
+            elif msg.type == "control_change" and msg.control == 64:
+                next_down = msg.value >= 64
+                if pedal_down and not next_down:
+                    for pitch, (st_sec, vel) in sustained.items():
+                        notes_sec.append((st_sec, min(cur_sec, st_sec + max_sustain_sec), pitch, vel))
+                    sustained.clear()
+                pedal_down = next_down
             elif msg.type == "note_on" and msg.velocity > 0:
+                if msg.note in sustained:
+                    st_sec, vel = sustained.pop(msg.note)
+                    notes_sec.append((st_sec, min(cur_sec, st_sec + max_sustain_sec), msg.note, vel))
                 if msg.note in active:
                     st_sec, vel = active.pop(msg.note)
                     notes_sec.append((st_sec, cur_sec, msg.note, vel))
@@ -263,9 +321,14 @@ def clean_and_retempo_midi(
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
                 if msg.note in active:
                     st_sec, vel = active.pop(msg.note)
-                    notes_sec.append((st_sec, cur_sec, msg.note, vel))
+                    if pedal_down:
+                        sustained[msg.note] = (st_sec, vel)
+                    else:
+                        notes_sec.append((st_sec, cur_sec, msg.note, vel))
         for pitch, (st_sec, vel) in active.items():
             notes_sec.append((st_sec, cur_sec + 0.08, pitch, vel))
+        for pitch, (st_sec, vel) in sustained.items():
+            notes_sec.append((st_sec, min(cur_sec + 0.08, st_sec + max_sustain_sec), pitch, vel))
 
     # Filter out ghost notes, out-of-piano-range notes, and tiny artifacts (< 65 ms)
     valid_sec = [
@@ -300,6 +363,40 @@ def clean_and_retempo_midi(
         for (st_sec, en_sec, pitch, vel) in valid_sec
     ]
 
+    # Find optimal beat-grid phase offset (compensates for librosa beat-track onset lag)
+    # and choose between 8th-note (2/beat), triplet (3/beat), and 16th-note (4/beat) grids.
+    def _best_phase_and_err(div: int) -> tuple[float, float]:
+        best_ph = 0.0
+        best_err = float("inf")
+        steps = 80
+        half_span = 0.5 / float(div)
+        for i in range(steps + 1):
+            ph = -half_span + (2.0 * half_span) * (i / float(steps))
+            total = 0.0
+            for st_b, _, _, _ in notes_beat:
+                shifted = st_b + ph
+                total += abs(shifted * div - round(shifted * div)) / float(div)
+            mean_e = total / float(len(notes_beat))
+            if mean_e < best_err:
+                best_err = mean_e
+                best_ph = ph
+        return best_ph, best_err
+
+    ph_2, err_2 = _best_phase_and_err(2)
+    ph_3, err_3 = _best_phase_and_err(3)
+    ph_4, err_4 = _best_phase_and_err(4)
+
+    if bpm >= 120 and err_2 <= err_4 * 1.35:
+        grid_div, best_phase = 2, ph_2
+    elif err_3 < err_4 * 0.85 and err_3 < err_2 * 0.85:
+        grid_div, best_phase = 3, ph_3
+    elif err_2 <= err_4 * 1.15:
+        grid_div, best_phase = 2, ph_2
+    else:
+        grid_div, best_phase = 4, ph_4
+
+    notes_beat = [(st + best_phase, en + best_phase, p, v) for st, en, p, v in notes_beat]
+
     # Align leading silence so the song starts promptly while keeping beat phase.
     min_beat = min(st_b for st_b, _, _, _ in notes_beat)
     if min_beat < 0.0:
@@ -313,16 +410,6 @@ def clean_and_retempo_midi(
         trim_beats = float(math.floor(min_beat))
         notes_beat = [(st - trim_beats, en - trim_beats, p, v) for st, en, p, v in notes_beat]
 
-    # Choose between 16th-note grid (4/beat) and triplet grid (3/beat) by lowest snap error.
-    def _mean_snap_error(div: int) -> float:
-        total = 0.0
-        for st_b, _, _, _ in notes_beat:
-            total += abs(st_b * div - round(st_b * div)) / float(div)
-        return total / float(len(notes_beat))
-
-    err_4 = _mean_snap_error(4)
-    err_3 = _mean_snap_error(3)
-    grid_div = 3 if err_3 < err_4 * 0.85 else 4
     min_dur_beats = 1.0 / float(grid_div)
 
     quantized: list[tuple[int, int, int, int]] = []
@@ -335,18 +422,21 @@ def clean_and_retempo_midi(
         quantized.append((st_tick, en_tick, pitch, vel))
 
     quantized.sort(key=lambda x: (x[0], x[2]))
-    dedup_gap_ticks = max(1, int(round(ppq / float(grid_div * 2))))
+    ticks_per_sec = ppq * (1_000_000.0 / float(new_tempo))
+    dedup_gap_ticks = max(
+        1,
+        int(round(ppq / float(grid_div))),
+        int(round(0.115 * ticks_per_sec)),
+    )
 
-    # Deduplicate rapid same-pitch re-triggers and prevent same-pitch overlap
+    # Deduplicate rapid same-pitch re-triggers (<= 1 grid step or ~115ms) and prevent overlap
     cleaned_by_pitch: dict[int, list[list[int]]] = {}
     for st, en, pitch, vel in quantized:
         bucket = cleaned_by_pitch.setdefault(pitch, [])
-        if bucket and (st - bucket[-1][0]) < dedup_gap_ticks:
-            # Keep whichever has higher velocity / longer duration
-            if vel > bucket[-1][3]:
-                bucket[-1] = [st, max(en, bucket[-1][1]), pitch, vel]
-            else:
-                bucket[-1][1] = max(bucket[-1][1], en)
+        if bucket and (st - bucket[-1][0]) <= dedup_gap_ticks:
+            # Merge split/echo re-trigger into the previous note
+            bucket[-1][1] = max(bucket[-1][1], en)
+            bucket[-1][3] = max(bucket[-1][3], vel)
             continue
         if bucket and bucket[-1][1] > st:
             bucket[-1][1] = max(bucket[-1][0] + 1, st - 1)
@@ -412,18 +502,20 @@ def transcribe_audio_to_midi(
             raise RuntimeError("basic-pitch is not installed.")
         selected = "basic_pitch"
     else:
-        if use_piano_model:
-            selected = "piano_transcription"
-        elif use_transkun:
+        if use_transkun:
             selected = "transkun"
+        elif use_piano_model:
+            selected = "piano_transcription"
         elif use_basic_pitch:
             selected = "basic_pitch"
         else:
             raise RuntimeError(
-                "No transcription model installed. Run: pip install piano-transcription-inference"
+                "No transcription model installed. Run: pip install transkun"
             )
 
+    append_log("Analyzing beat grid...")
     detected_bpm, beat_times = analyze_beat_grid(audio_path)
+    append_log(f"Detected tempo: {detected_bpm} BPM ({len(beat_times)} beats)")
 
     with tempfile.TemporaryDirectory(prefix="diy-keystudio-audio-") as tmpdir:
         raw_midi_path = os.path.join(tmpdir, "transcribed.mid")
@@ -432,17 +524,23 @@ def transcribe_audio_to_midi(
             import librosa
             from piano_transcription_inference import sample_rate
 
+            append_log("Loading piano_transcription_inference model...")
             transcriber = get_piano_transcriber()
             audio, _ = librosa.load(audio_path, sr=sample_rate, mono=True)
-            transcriber.transcribe(audio, raw_midi_path)
+            append_log("Transcribing audio to MIDI...")
+            with contextlib.redirect_stdout(_LogTee(sys.stdout)):
+                transcriber.transcribe(audio, raw_midi_path)
             model_name = "piano_transcription_inference"
         elif selected == "transkun":
-            transcribe_with_transkun(audio_path, raw_midi_path)
+            append_log("Loading Transkun v2 model...")
+            with contextlib.redirect_stdout(_LogTee(sys.stdout)):
+                transcribe_with_transkun(audio_path, raw_midi_path)
             model_name = "transkun_v2"
         else:
             from basic_pitch.inference import predict_and_save
             from basic_pitch import ICASSP_2022_MODEL_PATH
 
+            append_log("Running basic-pitch...")
             midi_out_dir = os.path.join(tmpdir, "midi_out")
             os.makedirs(midi_out_dir, exist_ok=True)
             predict_and_save(
@@ -469,7 +567,9 @@ def transcribe_audio_to_midi(
         if save_raw_path:
             shutil.copyfile(raw_midi_path, save_raw_path)
 
+        append_log("Quantizing & cleaning MIDI...")
         midi_bytes = clean_and_retempo_midi(raw_midi_path, detected_bpm, beat_times=beat_times)
+        append_log(f"Done ({len(midi_bytes)} bytes MIDI)")
         info = {
             "model": model_name,
             "bpm": detected_bpm,
@@ -484,6 +584,7 @@ def transcribe_youtube_to_midi(url: str) -> tuple[str, bytes]:
         raise RuntimeError("yt-dlp is not installed. Run: pip install yt-dlp")
 
     with tempfile.TemporaryDirectory(prefix="diy-keystudio-yt-") as tmpdir:
+        append_log("Fetching YouTube video title...")
         title_proc = subprocess.run(
             [yt_dlp, "--no-playlist", "--print", "%(title)s", url],
             capture_output=True,
@@ -493,6 +594,7 @@ def transcribe_youtube_to_midi(url: str) -> tuple[str, bytes]:
         )
         title = (title_proc.stdout.strip().splitlines() or ["YouTube Piano Song"])[0]
         title = re.sub(r"\s+", " ", title).strip() or "YouTube Piano Song"
+        append_log(f"Downloading audio: {title}")
 
         audio_template = os.path.join(tmpdir, "audio.%(ext)s")
         dl_proc = subprocess.run(
@@ -540,7 +642,8 @@ class YtMidiHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NO_CONTENT, {})
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path.rstrip("/") == "/api/yt-midi/health":
+        path = self.path.rstrip("/")
+        if path == "/api/yt-midi/health":
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -550,6 +653,12 @@ class YtMidiHandler(BaseHTTPRequestHandler):
                     "basicPitch": has_transkun() or has_piano_transcription() or has_basic_pitch(),
                 },
             )
+            return
+        if path == "/api/yt-midi/logs":
+            with _LOG_LOCK:
+                logs_copy = list(_TRANSCRIBE_LOGS)
+                busy = _TRANSCRIBE_BUSY
+            self._send_json(HTTPStatus.OK, {"logs": logs_copy, "busy": busy})
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
@@ -574,6 +683,9 @@ class YtMidiHandler(BaseHTTPRequestHandler):
             )
             return
 
+        global _TRANSCRIBE_BUSY
+        reset_logs()
+        _TRANSCRIBE_BUSY = True
         try:
             title, midi_bytes = transcribe_youtube_to_midi(url)
             self._send_json(
@@ -584,7 +696,10 @@ class YtMidiHandler(BaseHTTPRequestHandler):
                 },
             )
         except Exception as exc:
+            append_log(f"ERROR: {exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+        finally:
+            _TRANSCRIBE_BUSY = False
 
     def log_message(self, format: str, *args: object) -> None:
         sys.stderr.write(f"[yt-midi] {format % args}\n")

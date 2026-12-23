@@ -82,6 +82,15 @@ export function ytMidiDevServerPlugin() {
         sendJson(res, started ? 200 : 500, { started });
       });
 
+      server.middlewares.use('/api/yt-midi/restart', (req, res, next) => {
+        if (req.method !== 'POST') return next();
+        stopChild();
+        setTimeout(() => {
+          const started = ensureStarted();
+          sendJson(res, started ? 200 : 500, { restarted: started });
+        }, 250);
+      });
+
       server.middlewares.use('/api/songs/open-folder', (req, res, next) => {
         if (req.method !== 'POST') return next();
         const songsDir = path.resolve(process.cwd(), 'src/songs');

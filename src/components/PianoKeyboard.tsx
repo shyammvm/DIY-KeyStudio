@@ -114,8 +114,8 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
     const isHit = hitNotes.has(midi);
     const isTarget = targetNotes.includes(midi);
 
-    let background = 'linear-gradient(180deg, #f8fafc 0%, #e2e8f0 92%, #cbd5e1 100%)';
-    let borderColor = '#94a3b8';
+    let background = 'linear-gradient(180deg, #fafaf9 0%, #f3f1ec 88%, #e4e1da 100%)';
+    let borderColor = '#b8b4ab';
 
     if (isWrong) {
       background = 'linear-gradient(180deg, #fecdd3 0%, #fb7185 85%, #e11d48 100%)';
@@ -136,6 +136,9 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
       background,
       borderColor,
       transform: isActive ? 'translateY(2px)' : 'translateY(0)',
+      boxShadow: isActive
+        ? 'inset 0 3px 7px rgba(0,0,0,0.28)'
+        : 'inset 0 -3px 0 rgba(168, 162, 152, 0.35)',
     };
   };
 
@@ -147,7 +150,7 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
 
     const leftPercent = (leftWhiteIndex + 1) * whiteWidthPercent - blackWidthPercent / 2;
 
-    let background = 'linear-gradient(180deg, #334155 0%, #0f172a 75%, #020617 100%)';
+    let background = 'linear-gradient(180deg, #27272a 0%, #111318 75%, #050608 100%)';
     if (isWrong) {
       background = 'linear-gradient(180deg, #fb7185 0%, #be123c 100%)';
     } else if (isHit || (isActive && isTarget)) {
@@ -163,6 +166,9 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
       width: `${blackWidthPercent}%`,
       background,
       transform: isActive ? 'translateY(2px)' : 'translateY(0)',
+      boxShadow: isActive
+        ? '0 1px 3px rgba(0,0,0,0.55), inset 0 2px 4px rgba(0,0,0,0.4)'
+        : '0 4px 8px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.12)',
     };
   };
 
@@ -181,8 +187,8 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
         background: '#090d14',
         borderRadius: attachedAbove ? '0 0 10px 10px' : '10px',
         padding: attachedAbove ? '3px 6px 8px' : '6px 6px 8px',
-        border: '1px solid rgba(148,163,184,0.2)',
-        borderTop: attachedAbove ? 'none' : '1px solid rgba(148,163,184,0.2)',
+        border: '1px solid rgba(255, 255, 255, 0.07)',
+        borderTop: attachedAbove ? 'none' : '1px solid rgba(255, 255, 255, 0.07)',
         boxShadow: 'inset 0 4px 14px rgba(0,0,0,0.6), 0 12px 30px rgba(0,0,0,0.35)',
         userSelect: 'none',
         touchAction: 'none',
@@ -191,9 +197,9 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
       {/* Top felt strip */}
       <div
         style={{
-          height: '5px',
-          background: 'linear-gradient(90deg, #7f1d1d, #991b1b, #7f1d1d)',
-          borderRadius: '4px 4px 0 0',
+          height: '4px',
+          background: 'linear-gradient(90deg, #3f0d12, #58151c, #3f0d12)',
+          borderRadius: '3px 3px 0 0',
           marginBottom: '2px',
         }}
       />
@@ -330,7 +336,6 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
                 height: '62%',
                 borderRadius: '0 0 5px 5px',
                 border: '1px solid #020617',
-                boxShadow: '0 4px 8px rgba(0,0,0,0.55)',
                 zIndex: 10,
                 cursor: 'pointer',
                 transition: 'transform 50ms ease, background 90ms ease',

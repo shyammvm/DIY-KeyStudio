@@ -81,26 +81,26 @@ export const TempoCoachBar: React.FC<TempoCoachBarProps> = ({
       }}
     >
       {/* Metronome Visual Dots + Click Toggle */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
         <button
           onClick={onToggleMetronomeSound}
           title={metronomeSoundOn ? 'Mute metronome click' : 'Unmute metronome click'}
+          aria-label={metronomeSoundOn ? 'Mute metronome click' : 'Unmute metronome click'}
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '5px',
-            padding: '4px 8px',
+            justifyContent: 'center',
+            width: '24px',
+            height: '24px',
             borderRadius: '6px',
             border: '1px solid var(--border-strong)',
             background: metronomeSoundOn ? 'rgba(56, 189, 248, 0.14)' : 'var(--bg-elevated)',
             color: metronomeSoundOn ? 'var(--accent-cyan)' : 'var(--text-secondary)',
             cursor: 'pointer',
-            fontSize: '11px',
-            fontWeight: 600,
+            padding: 0,
           }}
         >
           {metronomeSoundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
-          <span>Metronome</span>
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -176,15 +176,6 @@ export const TempoCoachBar: React.FC<TempoCoachBarProps> = ({
         >
           <Plus size={12} />
         </button>
-
-        <input
-          type="range"
-          min={minBpm}
-          max={maxBpm}
-          value={bpm}
-          onChange={(e) => onChangeBpm(Number(e.target.value))}
-          style={{ width: '74px', accentColor: '#38bdf8', cursor: 'pointer' }}
-        />
 
         <button
           onClick={handleTapTempo}

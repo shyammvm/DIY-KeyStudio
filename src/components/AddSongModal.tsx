@@ -77,6 +77,8 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
   const [ytHealth, setYtHealth] = useState<YtHealthStatus | null>(null);
   const [ytHealthChecked, setYtHealthChecked] = useState(false);
   const [ytStarting, setYtStarting] = useState(false);
+  const [ytLogs, setYtLogs] = useState<string[]>([]);
+  const ytLogsEndRef = useRef<HTMLPreElement | null>(null);
 
   const [rawMidiBase64, setRawMidiBase64] = useState<string | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
@@ -111,6 +113,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     setYtLoading(false);
     setYtParsed(null);
     setYtError(null);
+    setYtLogs([]);
     setRawMidiBase64(null);
     setSavingToFolder(false);
     setCopied(false);
@@ -145,6 +148,21 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     }
   };
 
+  const handleRestartLocalServer = useCallback(async () => {
+    if (!canUseLocalYtMidi || ytLoading) return;
+    setYtStarting(true);
+    setYtHealthChecked(false);
+    try {
+      await fetch('/api/yt-midi/restart', { method: 'POST' });
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+      await checkYtHealth();
+    } catch {
+      await checkYtHealth();
+    } finally {
+      setYtStarting(false);
+    }
+  }, [canUseLocalYtMidi, ytLoading, checkYtHealth]);
+
   useEffect(() => {
     if (isOpen) {
       resetForm();
@@ -159,9 +177,40 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
 
   useEffect(() => {
     if (isOpen && tab === 'youtube' && canUseLocalYtMidi) {
-      void checkYtHealth();
+      void handleRestartLocalServer();
     }
-  }, [isOpen, tab, canUseLocalYtMidi, checkYtHealth]);
+  }, [isOpen, tab, canUseLocalYtMidi, handleRestartLocalServer]);
+
+  useEffect(() => {
+    if (!ytLoading || !canUseLocalYtMidi) return;
+    let active = true;
+    const pollLogs = async () => {
+      try {
+        const res = await fetch('/api/yt-midi/logs');
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { logs?: string[] };
+        if (active && Array.isArray(data.logs)) {
+          setYtLogs(data.logs);
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    void pollLogs();
+    const timerId = window.setInterval(() => {
+      void pollLogs();
+    }, 600);
+    return () => {
+      active = false;
+      window.clearInterval(timerId);
+    };
+  }, [ytLoading, canUseLocalYtMidi]);
+
+  useEffect(() => {
+    if (ytLogsEndRef.current) {
+      ytLogsEndRef.current.scrollTop = ytLogsEndRef.current.scrollHeight;
+    }
+  }, [ytLogs]);
 
   const parsedTimeSig: [number, number] =
     timeSig === '3/4'
@@ -209,6 +258,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     setYtLoading(true);
     setYtError(null);
     setYtParsed(null);
+    setYtLogs(['Starting transcription...']);
 
     try {
       const response = await fetch('/api/yt-midi/transcribe', {
@@ -252,6 +302,17 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
     } catch {
       setYtError('Could not reach local YouTube-to-MIDI server. Start it with: npm run yt-server');
     } finally {
+      try {
+        const logRes = await fetch('/api/yt-midi/logs');
+        if (logRes.ok) {
+          const logData = (await logRes.json()) as { logs?: string[] };
+          if (Array.isArray(logData.logs) && logData.logs.length > 0) {
+            setYtLogs(logData.logs);
+          }
+        }
+      } catch {
+        // ignore
+      }
       setYtLoading(false);
     }
   };
@@ -726,9 +787,48 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', background: 'var(--bg-panel-alt)', padding: '10px 12px', borderRadius: '10px', lineHeight: 1.45 }}>
-                  Paste a <strong>solo piano</strong> YouTube video URL. The local server downloads the audio with{' '}
-                  <code>yt-dlp</code> and transcribes piano notes using <code>piano-transcription-inference</code>.
+                <div
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    background: 'var(--bg-panel-alt)',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    lineHeight: 1.45,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                  }}
+                >
+                  <span>
+                    Paste a <strong>solo piano</strong> YouTube video URL. The local server downloads the audio with{' '}
+                    <code>yt-dlp</code> and transcribes piano notes using <code>Transkun v2</code>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestartLocalServer()}
+                    disabled={ytLoading || ytStarting}
+                    title="Restart local YouTube-to-MIDI server and refresh status"
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: '7px',
+                      border: '1px solid var(--border-strong)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      cursor: ytLoading || ytStarting ? 'not-allowed' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      flexShrink: 0,
+                      opacity: ytLoading || ytStarting ? 0.6 : 1,
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    <span>{ytStarting ? 'Refreshing...' : 'Refresh'}</span>
+                  </button>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <input
@@ -782,6 +882,27 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
                   <div style={{ fontSize: '12px', color: '#7dd3fc' }}>
                     Downloading audio &amp; transcribing piano notes (typically 20–60s depending on video length)...
                   </div>
+                )}
+                {ytLogs.length > 0 && (
+                  <pre
+                    ref={ytLogsEndRef}
+                    style={{
+                      margin: 0,
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      background: '#090d14',
+                      border: '1px solid var(--border-subtle)',
+                      color: '#cbd5e1',
+                      fontSize: '11.5px',
+                      lineHeight: 1.45,
+                      maxHeight: '130px',
+                      overflowY: 'auto',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {ytLogs.join('\n')}
+                  </pre>
                 )}
               </div>
             )}

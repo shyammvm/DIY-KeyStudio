@@ -18,14 +18,18 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Search,
+  Settings,
   Sliders,
   Sparkles,
   Square,
+  Star,
   Target,
   Trash2,
   Usb,
   Volume2,
   VolumeX,
+  X,
   Eye,
 } from 'lucide-react';
 import { LESSONS } from './data/lessons';
@@ -59,7 +63,7 @@ import { isSupabaseConfigured, supabase } from './services/supabaseClient';
 import { deleteSongFromSupabase, renameSongInSupabase } from './services/supabaseSongs';
 import { useWakeLock } from './utils/useWakeLock';
 import { FallingNotes } from './components/FallingNotes';
-import { HorizontalSplitHandle, VerticalHeightSlider } from './components/LayoutResizeControls';
+import { HorizontalSplitHandle } from './components/LayoutResizeControls';
 import { AddSongModal } from './components/AddSongModal';
 import { MidiSetupModal } from './components/MidiSetupModal';
 import { PianoKeyboard } from './components/PianoKeyboard';
@@ -93,39 +97,27 @@ const MODE_META: Array<{
 }> = [
     {
       id: 'wait',
-      label: 'Step-by-Step (Wait)',
+      label: 'Wait',
       shortDesc: 'Pressing the right key advances the session',
-      icon: <Target size={15} />,
+      icon: <Target size={13} />,
     },
     {
       id: 'metronome',
-      label: 'Metronome Flow',
+      label: 'Metronome',
       shortDesc: 'Play in time with steady beat & timing feedback',
-      icon: <Music size={15} />,
+      icon: <Music size={13} />,
     },
     {
       id: 'adaptive',
-      label: 'Smart Tempo Correction',
+      label: 'Adaptive',
       shortDesc: 'Rush/drag coach + auto-adjusts speed to your accuracy',
-      icon: <Sparkles size={15} />,
+      icon: <Sparkles size={13} />,
     },
     {
       id: 'demo',
-      label: 'Listen & Watch',
+      label: 'Listen',
       shortDesc: 'Hear and watch the music sheet played automatically',
-      icon: <Headphones size={15} />,
-    },
-    {
-      id: 'freeplay',
-      label: 'Free Play & Chords',
-      shortDesc: 'Jam freely with live sheet notation & chord detector',
-      icon: <Keyboard size={15} />,
-    },
-    {
-      id: 'infinite',
-      label: 'Infinite Practice',
-      shortDesc: 'Endless procedural phrases on Beginner, Intermediate, or Expert level',
-      icon: <InfinityIcon size={15} />,
+      icon: <Headphones size={13} />,
     },
   ];
 
@@ -136,11 +128,65 @@ const LEVEL_COLORS: Record<LessonLevel, { bg: string; text: string }> = {
   Imported: { bg: 'rgba(20, 184, 166, 0.18)', text: '#5eead4' },
 };
 
+const UI_PREFS_KEY = 'diy_key_studio_ui_prefs_v1';
+
+interface UiPrefs {
+  sheetHeight: number;
+  waterfallHeight: number;
+  pianoHeight: number;
+  notationView: NotationViewMode;
+  rangeMode: KeyboardRangeMode;
+  labelMode: KeyLabelMode;
+  showFingering: boolean;
+  audioOutputMode: AudioOutputMode;
+  demoSustainMode: 'auto' | 'on' | 'off';
+  pinnedLessonIds: string[];
+}
+
+function loadUiPrefs(): UiPrefs {
+  const defaults: UiPrefs = {
+    sheetHeight: 182,
+    waterfallHeight: 176,
+    pianoHeight: 126,
+    notationView: 'both',
+    rangeMode: 'focused',
+    labelMode: 'all',
+    showFingering: true,
+    audioOutputMode: 'midi',
+    demoSustainMode: 'auto',
+    pinnedLessonIds: [],
+  };
+  try {
+    const raw = localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    return {
+      sheetHeight: typeof parsed.sheetHeight === 'number' ? parsed.sheetHeight : defaults.sheetHeight,
+      waterfallHeight: typeof parsed.waterfallHeight === 'number' ? parsed.waterfallHeight : defaults.waterfallHeight,
+      pianoHeight: typeof parsed.pianoHeight === 'number' ? parsed.pianoHeight : defaults.pianoHeight,
+      notationView: parsed.notationView === 'sheet' || parsed.notationView === 'highway' ? parsed.notationView : 'both',
+      rangeMode: parsed.rangeMode === 'full_61' ? 'full_61' : 'focused',
+      labelMode: parsed.labelMode === 'c_only' || parsed.labelMode === 'none' ? parsed.labelMode : 'all',
+      showFingering: typeof parsed.showFingering === 'boolean' ? parsed.showFingering : true,
+      audioOutputMode: parsed.audioOutputMode === 'synth' ? 'synth' : 'midi',
+      demoSustainMode: parsed.demoSustainMode === 'on' || parsed.demoSustainMode === 'off' ? parsed.demoSustainMode : 'auto',
+      pinnedLessonIds: Array.isArray(parsed.pinnedLessonIds) ? parsed.pinnedLessonIds.filter((x): x is string => typeof x === 'string') : [],
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export default function App() {
   useWakeLock(true);
+  const initialPrefs = useMemo(() => loadUiPrefs(), []);
 
   // Curriculum & Filtering (Stateless — pure practice)
-  const [activeSection, setActiveSection] = useState<'practice' | 'theory'>('practice');
+  const [activeSection, setActiveSection] = useState<'practice' | 'songs' | 'freeplay' | 'theory'>('practice');
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const settingsRef = useRef<HTMLDivElement | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [pinnedLessonIds, setPinnedLessonIds] = useState<string[]>(initialPrefs.pinnedLessonIds);
   const [theoryTargetNotes, setTheoryTargetNotes] = useState<number[]>([]);
   const [customLessons, setCustomLessons] = useState<Lesson[]>([]);
   const [folderLessons, setFolderLessons] = useState<Lesson[]>([]);
@@ -155,7 +201,7 @@ export default function App() {
   const [infinitePace, setInfinitePace] = useState<'wait' | 'metronome'>('wait');
   const [infiniteLesson, setInfiniteLesson] = useState<Lesson>(() => createInfiniteLesson('Beginner', 'both'));
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
-  const [notationView, setNotationView] = useState<NotationViewMode>('both');
+  const [notationView, setNotationView] = useState<NotationViewMode>(initialPrefs.notationView);
   const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authEmail, setAuthEmail] = useState<string>('');
@@ -175,6 +221,17 @@ export default function App() {
       sub.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [settingsOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -259,19 +316,51 @@ export default function App() {
   const [sustainDown, setSustainDown] = useState<boolean>(false);
 
   // Audio & Keyboard UI preferences
-  const [audioOutputMode, setAudioOutputMode] = useState<AudioOutputMode>('midi');
-  const [demoSustainMode, setDemoSustainMode] = useState<'auto' | 'on' | 'off'>('auto');
+  const [audioOutputMode, setAudioOutputMode] = useState<AudioOutputMode>(initialPrefs.audioOutputMode);
+  const [demoSustainMode, setDemoSustainMode] = useState<'auto' | 'on' | 'off'>(initialPrefs.demoSustainMode);
 
   // Resizable & expandable layout heights (Sheet, Falling Notes Waterfall, Piano)
-  const [sheetHeight, setSheetHeight] = useState<number>(182);
-  const [waterfallHeight, setWaterfallHeight] = useState<number>(176);
-  const [pianoHeight, setPianoHeight] = useState<number>(126);
+  const [sheetHeight, setSheetHeight] = useState<number>(initialPrefs.sheetHeight);
+  const [waterfallHeight, setWaterfallHeight] = useState<number>(initialPrefs.waterfallHeight);
+  const [pianoHeight, setPianoHeight] = useState<number>(initialPrefs.pianoHeight);
   const [expandedPanel, setExpandedPanel] = useState<'sheet' | 'waterfall' | 'piano' | null>(null);
   const [metronomeSoundOn, setMetronomeSoundOn] = useState<boolean>(true);
-  const [labelMode, setLabelMode] = useState<KeyLabelMode>('all');
-  const [showFingering, setShowFingering] = useState<boolean>(true);
-  const [rangeMode, setRangeMode] = useState<KeyboardRangeMode>('focused');
+  const [labelMode, setLabelMode] = useState<KeyLabelMode>(initialPrefs.labelMode);
+  const [showFingering, setShowFingering] = useState<boolean>(initialPrefs.showFingering);
+  const [rangeMode, setRangeMode] = useState<KeyboardRangeMode>(initialPrefs.rangeMode);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
+  const [loopRange, setLoopRange] = useState<[number, number] | null>(null);
+
+  useEffect(() => {
+    try {
+      const next: UiPrefs = {
+        sheetHeight,
+        waterfallHeight,
+        pianoHeight,
+        notationView,
+        rangeMode,
+        labelMode,
+        showFingering,
+        audioOutputMode,
+        demoSustainMode,
+        pinnedLessonIds,
+      };
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    sheetHeight,
+    waterfallHeight,
+    pianoHeight,
+    notationView,
+    rangeMode,
+    labelMode,
+    showFingering,
+    audioOutputMode,
+    demoSustainMode,
+    pinnedLessonIds,
+  ]);
 
   // Active notes / visual flashes
   const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
@@ -288,6 +377,11 @@ export default function App() {
   // Live Practice Session State (in-memory only)
   const [currentStepIndex, setCurrentStepIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  useEffect(() => {
+    if (isPlaying) {
+      setSidebarOpen(false);
+    }
+  }, [isPlaying]);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [isAutoPreviewing, setIsAutoPreviewing] = useState<boolean>(false);
   const [currentBeat, setCurrentBeat] = useState<number>(0);
@@ -504,6 +598,7 @@ export default function App() {
   const wrongCountRef = useRef(wrongNoteCount);
   const startBpmRef = useRef(bpm);
   const loopEnabledRef = useRef(loopEnabled);
+  const loopRangeRef = useRef(loopRange);
   const audioOutputModeRef = useRef(audioOutputMode);
   const demoSustainModeRef = useRef(demoSustainMode);
   const demoSustainActiveRef = useRef(false);
@@ -530,6 +625,7 @@ export default function App() {
   performancesRef.current = performances;
   wrongCountRef.current = wrongNoteCount;
   loopEnabledRef.current = loopEnabled;
+  loopRangeRef.current = loopRange;
   audioOutputModeRef.current = audioOutputMode;
   demoSustainModeRef.current = demoSustainMode;
 
@@ -623,6 +719,10 @@ export default function App() {
     setAvgOffsetMs(0);
     setAdaptiveNotice(null);
     setSummaryModal(null);
+    if (newLesson) {
+      setLoopRange(null);
+      loopRangeRef.current = null;
+    }
     if (!keepReps) {
       setSessionReps(0);
       setCurrentStreak(0);
@@ -779,6 +879,7 @@ export default function App() {
   const handleAddCustomLesson = (newLesson: Lesson) => {
     const nextList = [newLesson, ...customLessons, ...folderLessons, ...LESSONS];
     setCustomLessons((prev) => [newLesson, ...prev]);
+    setActiveSection('songs');
     setLevelFilter('All');
     setHandFilter('all');
     handleSelectLesson(newLesson.id, nextList);
@@ -1079,14 +1180,21 @@ export default function App() {
         const isLoopDemo = loopEnabledRef.current && (curMode === 'demo' || isAutoPreviewingRef.current);
         if (isLoopDemo) {
           demoPlayedIdsRef.current.clear();
-          setCurrentStepIndex(0);
-          stepIndexRef.current = 0;
           const beatsPerBar = curLesson.timeSignature[0];
+          const activeLoop = loopRangeRef.current;
+          const loopStartBeat = activeLoop ? (activeLoop[0] - 1) * beatsPerBar : 0;
+          const startIdx = activeLoop
+            ? Math.max(0, curLesson.events.findIndex((e) => e.startBeat >= loopStartBeat))
+            : 0;
+          setCurrentStepIndex(startIdx);
+          stepIndexRef.current = startIdx;
           setCountInBeatsLeft(beatsPerBar);
-          setCurrentBeat(-beatsPerBar);
-          currentBeatRef.current = -beatsPerBar;
+          setCurrentBeat(loopStartBeat - beatsPerBar);
+          currentBeatRef.current = loopStartBeat - beatsPerBar;
           setFeedbackBanner({
-            text: `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
+            text: activeLoop
+              ? `Looping Bars ${activeLoop[0]}–${activeLoop[1]}...`
+              : `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
             tone: 'good',
           });
           return;
@@ -1122,16 +1230,24 @@ export default function App() {
           ...prev,
           totalReps: (prev.totalReps || 0) + 1,
         }));
+        const beatsPerBar = curLesson.timeSignature[0];
+        const activeLoop = loopRangeRef.current;
+        const loopStartBeat = activeLoop ? (activeLoop[0] - 1) * beatsPerBar : 0;
+        const startIdx = activeLoop
+          ? Math.max(0, curLesson.events.findIndex((e) => e.startBeat >= loopStartBeat))
+          : 0;
         if (curMode === 'wait') {
-          setCurrentStepIndex(0);
-          stepIndexRef.current = 0;
+          setCurrentStepIndex(startIdx);
+          stepIndexRef.current = startIdx;
           setPerformances({});
           performancesRef.current = {};
           setWrongNoteCount(0);
           wrongCountRef.current = 0;
           chordBufferRef.current.clear();
           setFeedbackBanner({
-            text: 'Rep complete! Looping right back to Step 1 — keep going!',
+            text: activeLoop
+              ? `Looping Bars ${activeLoop[0]}–${activeLoop[1]} — keep going!`
+              : 'Rep complete! Looping right back to Step 1 — keep going!',
             tone: 'good',
           });
         } else {
@@ -1140,14 +1256,15 @@ export default function App() {
           performancesRef.current = {};
           setWrongNoteCount(0);
           wrongCountRef.current = 0;
-          setCurrentStepIndex(0);
-          stepIndexRef.current = 0;
-          const beatsPerBar = curLesson.timeSignature[0];
+          setCurrentStepIndex(startIdx);
+          stepIndexRef.current = startIdx;
           setCountInBeatsLeft(beatsPerBar);
-          setCurrentBeat(-beatsPerBar);
-          currentBeatRef.current = -beatsPerBar;
+          setCurrentBeat(loopStartBeat - beatsPerBar);
+          currentBeatRef.current = loopStartBeat - beatsPerBar;
           setFeedbackBanner({
-            text: `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
+            text: activeLoop
+              ? `Looping Bars ${activeLoop[0]}–${activeLoop[1]} after count-in...`
+              : `Rep complete! Starting again after a ${beatsPerBar}-beat count-in...`,
             tone: 'good',
           });
         }
@@ -1436,7 +1553,13 @@ export default function App() {
                 tone: 'good',
               });
             }
-          } else if (nextIdx >= curLesson.events.length) {
+          } else if (
+            nextIdx >= curLesson.events.length ||
+            (loopEnabledRef.current &&
+              loopRangeRef.current &&
+              curLesson.events[nextIdx].startBeat >=
+                loopRangeRef.current[1] * curLesson.timeSignature[0])
+          ) {
             finalizeSession(updatedPerfs, wrongCountRef.current);
           } else {
             const upcoming = curLesson.events[nextIdx];
@@ -1588,6 +1711,67 @@ export default function App() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
         return;
       }
+
+      if (activeSectionRef.current !== 'theory') {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          const curMode = modeRef.current;
+          if (curMode === 'wait' || (curMode === 'infinite' && infinitePaceRef.current === 'wait')) {
+            toggleAutoPreview();
+          } else if (isPlayingRef.current) {
+            if (curMode === 'freeplay') {
+              setIsPlaying(false);
+              isPlayingRef.current = false;
+              setCurrentBeatInBar(null);
+            } else {
+              pauseTimedSession();
+            }
+          } else if (isPaused && curMode !== 'freeplay') {
+            resumeTimedSession();
+          } else {
+            startTimedSession();
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft' && modeRef.current !== 'freeplay') {
+          e.preventDefault();
+          handleJumpToStep(Math.max(0, stepIndexRef.current - 1));
+          return;
+        }
+        if (e.key === 'ArrowRight' && modeRef.current !== 'freeplay') {
+          e.preventDefault();
+          handleJumpToStep(Math.min(lessonRef.current.events.length - 1, stepIndexRef.current + 1));
+          return;
+        }
+        if (e.key === '[') {
+          e.preventDefault();
+          const next = Math.max(lessonRef.current.minBpm, bpmRef.current - 5);
+          setBpm(next);
+          setTargetBpm(next);
+          bpmRef.current = next;
+          targetBpmRef.current = next;
+          return;
+        }
+        if (e.key === ']') {
+          e.preventDefault();
+          const next = Math.min(lessonRef.current.maxBpm, bpmRef.current + 5);
+          setBpm(next);
+          setTargetBpm(next);
+          bpmRef.current = next;
+          targetBpmRef.current = next;
+          return;
+        }
+        if (e.key.toLowerCase() === 'r' && modeRef.current !== 'freeplay') {
+          e.preventDefault();
+          if (modeRef.current === 'infinite') {
+            handleConfigureInfinite(infiniteLevelRef.current, infiniteHandRef.current, infinitePaceRef.current);
+          } else {
+            resetSession(undefined, undefined, true);
+          }
+          return;
+        }
+      }
+
       const key = e.key.toLowerCase();
       const midi = QWERTY_TO_MIDI[key];
       if (midi !== undefined && !heldKeys.has(key)) {
@@ -1609,7 +1793,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [handleNoteOn, handleNoteOff]);
+  }, [handleNoteOn, handleNoteOff, toggleAutoPreview, pauseTimedSession, resumeTimedSession, startTimedSession, handleJumpToStep, resetSession, isPaused]);
 
   const stopTimedSession = useCallback(() => {
     setIsPlaying(false);
@@ -1669,7 +1853,13 @@ export default function App() {
         }
       }
       const lastEv = curLesson.events[curLesson.events.length - 1];
-      const endBeat = lastEv ? lastEv.startBeat + lastEv.durationBeats + 0.5 : 16;
+      const activeLoop =
+        curMode !== 'infinite' && loopEnabledRef.current ? loopRangeRef.current : null;
+      const endBeat = activeLoop
+        ? activeLoop[1] * beatsPerBar
+        : lastEv
+          ? lastEv.startBeat + lastEv.durationBeats + 0.5
+          : 16;
 
       if (nextBeat < 0) {
         setCountInBeatsLeft(Math.ceil(-nextBeat));
@@ -1848,23 +2038,53 @@ export default function App() {
         ? [48, 84]
         : lesson.focusRange;
 
+  const practiceLessons = useMemo(
+    () => allLessons.filter((l) => l.level !== 'Imported' && l.category !== 'Repertoire'),
+    [allLessons]
+  );
+
+  const songLessons = useMemo(
+    () => allLessons.filter((l) => l.level === 'Imported' || l.category === 'Repertoire'),
+    [allLessons]
+  );
+
+  const sectionLessons = activeSection === 'songs' ? songLessons : practiceLessons;
+
+  const pinnedSet = useMemo(() => new Set(pinnedLessonIds), [pinnedLessonIds]);
+
+  const togglePinLesson = useCallback((id: string) => {
+    setPinnedLessonIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev]
+    );
+  }, []);
+
   const filteredLessons = useMemo(() => {
-    return allLessons.filter((l) => {
+    const q = searchQuery.trim().toLowerCase();
+    return sectionLessons.filter((l) => {
       if (levelFilter !== 'All' && l.level !== levelFilter) return false;
       if (handFilter !== 'all' && l.hand !== handFilter) return false;
+      if (q && !l.title.toLowerCase().includes(q) && !l.module.toLowerCase().includes(q)) {
+        return false;
+      }
       return true;
     });
-  }, [allLessons, levelFilter, handFilter]);
+  }, [sectionLessons, levelFilter, handFilter, searchQuery]);
 
   const groupedLessons = useMemo(() => {
+    const pinnedList: Lesson[] = [];
     const groups = new Map<string, Lesson[]>();
     filteredLessons.forEach((l) => {
-      const list = groups.get(l.module) ?? [];
-      list.push(l);
-      groups.set(l.module, list);
+      if (pinnedSet.has(l.id)) {
+        pinnedList.push(l);
+      } else {
+        const list = groups.get(l.module) ?? [];
+        list.push(l);
+        groups.set(l.module, list);
+      }
     });
-    return Array.from(groups.entries());
-  }, [filteredLessons]);
+    const entries = Array.from(groups.entries());
+    return pinnedList.length > 0 ? [['Pinned', pinnedList] as [string, Lesson[]], ...entries] : entries;
+  }, [filteredLessons, pinnedSet]);
 
   const currentLessonIndex = allLessons.findIndex((l) => l.id === lesson.id);
   const hasNextLesson = currentLessonIndex >= 0 && currentLessonIndex < allLessons.length - 1;
@@ -1876,14 +2096,66 @@ export default function App() {
     return detectChordName(Array.from(activeNotes), Boolean(lesson.useFlats));
   }, [activeNotes, lesson.useFlats]);
 
+  const handleSwitchSection = (nextSection: 'practice' | 'songs' | 'freeplay' | 'theory') => {
+    stopAllOutgoingNotes();
+    if (nextSection === 'theory') {
+      stopTimedSession();
+      setActiveSection('theory');
+      return;
+    }
+
+    if (nextSection === 'freeplay') {
+      stopTimedSession();
+      setActiveSection('freeplay');
+      setMode('freeplay');
+      resetSession(lesson, 'freeplay');
+      return;
+    }
+
+    setActiveSection(nextSection);
+    setLevelFilter('All');
+    setHandFilter('all');
+
+    if (nextSection === 'songs') {
+      const nextMode: PracticeMode =
+        mode === 'infinite' || mode === 'freeplay' ? 'wait' : mode;
+      if (nextMode !== mode) setMode(nextMode);
+      const inSongs = songLessons.some((l) => l.id === selectedLessonId);
+      if (!inSongs && songLessons[0]) {
+        setSelectedLessonId(songLessons[0].id);
+        resetSession(songLessons[0], nextMode);
+      } else if (mode === 'infinite' || mode === 'freeplay') {
+        const target = songLessons.find((l) => l.id === selectedLessonId) ?? songLessons[0];
+        if (target) resetSession(target, nextMode);
+      }
+      return;
+    }
+
+    // Switching to 'practice'
+    const nextPracticeMode: PracticeMode = mode === 'freeplay' ? 'wait' : mode;
+    if (nextPracticeMode !== mode) setMode(nextPracticeMode);
+    if (nextPracticeMode !== 'infinite') {
+      const inPractice = practiceLessons.some((l) => l.id === selectedLessonId);
+      const target = inPractice
+        ? practiceLessons.find((l) => l.id === selectedLessonId) ?? practiceLessons[0]
+        : practiceLessons[0];
+      if (target && (!inPractice || mode === 'freeplay')) {
+        setSelectedLessonId(target.id);
+        resetSession(target, nextPracticeMode);
+      }
+    }
+  };
+
+  const showSidebar = activeSection === 'practice' || activeSection === 'songs';
+
   const showFallingNotes =
-    activeSection === 'practice' &&
+    (activeSection === 'practice' || activeSection === 'songs') &&
     mode !== 'freeplay' &&
     (notationView === 'both' || notationView === 'highway');
 
   const showMusicSheet =
-    activeSection === 'practice' &&
-    (mode === 'freeplay' || notationView === 'both' || notationView === 'sheet');
+    activeSection !== 'theory' &&
+    (activeSection === 'freeplay' || notationView === 'both' || notationView === 'sheet');
 
   const effectiveSheetHeight =
     expandedPanel === 'sheet' ? Math.max(sheetHeight, 300) : sheetHeight;
@@ -1938,14 +2210,14 @@ export default function App() {
 
   return (
     <div style={{ height: '100vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-      {/* Top Bar */}
+      {/* Minimal Top Bar */}
       <header
         style={{
-          height: '42px',
+          height: '44px',
           flexShrink: 0,
           padding: '0 12px',
           borderBottom: '1px solid var(--border-subtle)',
-          background: 'rgba(12, 16, 24, 0.92)',
+          background: 'rgba(15, 18, 24, 0.92)',
           backdropFilter: 'blur(8px)',
           display: 'flex',
           alignItems: 'center',
@@ -1957,49 +2229,51 @@ export default function App() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            onClick={() => setSidebarOpen((v) => !v)}
-            title="Toggle Lesson & Drill Library"
-            style={{
-              width: '28px',
-              height: '28px',
-              borderRadius: '7px',
-              border: '1px solid var(--border-strong)',
-              background: 'var(--bg-panel)',
-              color: 'var(--text-primary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            <Menu size={15} />
-          </button>
+          {showSidebar && (
+            <button
+              onClick={() => setSidebarOpen((v) => !v)}
+              title="Toggle Sidebar"
+              style={{
+                width: '28px',
+                height: '28px',
+                borderRadius: '7px',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-panel)',
+                color: 'var(--text-primary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Menu size={15} />
+            </button>
+          )}
 
           <div
             style={{ display: 'flex', alignItems: 'center', gap: '7px' }}
-            title={`DIY Key Studio — MIDI Practice & Music Theory (${allLessons.length} Sessions)`}
+            title="DIY Key Studio"
           >
             <div
               style={{
-                width: '26px',
-                height: '26px',
+                width: '24px',
+                height: '24px',
                 borderRadius: '7px',
-                background: 'linear-gradient(135deg, #0284c7, #f59e0b)',
+                background: 'linear-gradient(135deg, #0284c7, #34d399)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 color: '#fff',
               }}
             >
-              <GraduationCap size={15} />
+              <GraduationCap size={14} />
             </div>
-            <span style={{ fontSize: '14px', fontWeight: 800, letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
-              DIY Key Studio
+            <span style={{ fontSize: '13.5px', fontWeight: 800, letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
+              Key Studio
             </span>
           </div>
 
-          {/* Section Switcher: Practice & Songs vs Music Theory & Chords */}
+          {/* Section Switcher: Practice | Songs | Theory */}
           <div
             style={{
               display: 'flex',
@@ -2012,10 +2286,7 @@ export default function App() {
             }}
           >
             <button
-              onClick={() => {
-                stopAllOutgoingNotes();
-                setActiveSection('practice');
-              }}
+              onClick={() => handleSwitchSection('practice')}
               style={{
                 padding: '4px 10px',
                 borderRadius: '6px',
@@ -2030,15 +2301,49 @@ export default function App() {
                 cursor: 'pointer',
               }}
             >
-              <Music size={13} />
-              <span>Practice &amp; Songs</span>
+              <Target size={13} />
+              <span>Practice</span>
             </button>
             <button
-              onClick={() => {
-                stopTimedSession();
-                stopAllOutgoingNotes();
-                setActiveSection('theory');
+              onClick={() => handleSwitchSection('songs')}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: 'none',
+                background: activeSection === 'songs' ? 'var(--bg-elevated)' : 'transparent',
+                color: activeSection === 'songs' ? '#34d399' : 'var(--text-secondary)',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                cursor: 'pointer',
               }}
+            >
+              <Music size={13} />
+              <span>Songs</span>
+            </button>
+            <button
+              onClick={() => handleSwitchSection('freeplay')}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                border: 'none',
+                background: activeSection === 'freeplay' ? 'var(--bg-elevated)' : 'transparent',
+                color: activeSection === 'freeplay' ? '#a78bfa' : 'var(--text-secondary)',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                cursor: 'pointer',
+              }}
+            >
+              <Keyboard size={13} />
+              <span>Free Play</span>
+            </button>
+            <button
+              onClick={() => handleSwitchSection('theory')}
               style={{
                 padding: '4px 10px',
                 borderRadius: '6px',
@@ -2054,175 +2359,237 @@ export default function App() {
               }}
             >
               <Compass size={13} />
-              <span>Theory, Chords &amp; Scales</span>
+              <span>Theory</span>
             </button>
           </div>
         </div>
 
-        {/* Right Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          {/* Live session streak & reps pill */}
+        {/* Minimal Right Controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <div
+            title={`Streak: ${currentStreak} · Reps: ${sessionReps}`}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
-              padding: '4px 9px',
+              gap: '6px',
+              padding: '4px 8px',
               borderRadius: '7px',
               background: 'var(--bg-panel)',
               border: '1px solid var(--border-subtle)',
               fontSize: '11.5px',
-              color: 'var(--text-secondary)',
+              fontWeight: 700,
             }}
           >
-            <span
-              title="Consecutive notes/chords hit accurately without a wrong key or miss (resets on mistake)"
-              style={{ display: 'flex', alignItems: 'center', gap: '3px', color: '#fbbf24', fontWeight: 700, cursor: 'help' }}
-            >
-              <Flame size={13} />
-              Streak: {currentStreak}
+            <span style={{ display: 'flex', alignItems: 'center', gap: '3px', color: '#fbbf24' }}>
+              <Flame size={12} />
+              {currentStreak}
             </span>
-            <span style={{ opacity: 0.3 }}>|</span>
-            <span
-              title="Full repetitions of the current lesson or drill completed in this session"
-              style={{ color: '#6ee7b7', fontWeight: 700, cursor: 'help' }}
-            >
-              Reps: {sessionReps}
-            </span>
+            <span style={{ color: 'var(--text-muted)', opacity: 0.4 }}>·</span>
+            <span style={{ color: '#6ee7b7' }}>{sessionReps}</span>
           </div>
 
-          <button
-            onClick={() => setAudioOutputMode((m) => (m === 'midi' ? 'synth' : 'midi'))}
-            title="Switch Demo & screen key output between your MIDI keyboard speakers and the browser Web Synth"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 9px',
-              borderRadius: '7px',
-              border: '1px solid var(--border-strong)',
-              background:
-                audioOutputMode === 'midi' && connectedOutput
-                  ? 'rgba(16, 185, 129, 0.14)'
-                  : 'var(--bg-panel)',
-              color:
-                audioOutputMode === 'midi' && connectedOutput ? '#6ee7b7' : 'var(--text-primary)',
-              fontSize: '11.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            {audioOutputMode === 'midi' && connectedOutput ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            <span>
-              {audioOutputMode === 'midi'
-                ? connectedOutput
-                  ? 'Sound: MIDI Out'
-                  : 'Sound: Auto (Web)'
-                : 'Sound: Web Synth'}
-            </span>
-          </button>
+          {/* Settings Popover */}
+          <div ref={settingsRef} style={{ position: 'relative' }}>
+            <button
+              onClick={() => setSettingsOpen((v) => !v)}
+              title="Keyboard, Audio & Sync Settings"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '4px 9px',
+                borderRadius: '7px',
+                border: `1px solid ${settingsOpen ? 'rgba(56, 189, 248, 0.55)' : 'var(--border-strong)'}`,
+                background: settingsOpen ? 'rgba(56, 189, 248, 0.14)' : 'var(--bg-panel)',
+                color: settingsOpen ? '#38bdf8' : 'var(--text-primary)',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Settings size={13} />
+              <span>Settings</span>
+            </button>
 
-          <button
-            onClick={() => setRangeMode((r) => (r === 'focused' ? 'full_61' : 'focused'))}
-            title="Switch between full 61-key layout and zoomed lesson keys"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 9px',
-              borderRadius: '7px',
-              border: '1px solid var(--border-strong)',
-              background: 'var(--bg-panel)',
-              color: 'var(--text-primary)',
-              fontSize: '11.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <Sliders size={13} color="#38bdf8" />
-            <span>{rangeMode === 'full_61' ? '61 Keys (Full)' : 'Zoomed Keys'}</span>
-          </button>
+            {settingsOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 6px)',
+                  width: '230px',
+                  background: 'var(--bg-panel)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: '10px',
+                  padding: '8px',
+                  boxShadow: '0 14px 34px rgba(0, 0, 0, 0.45)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '5px',
+                  zIndex: 60,
+                }}
+              >
+                <button
+                  onClick={() => setAudioOutputMode((m) => (m === 'midi' ? 'synth' : 'midi'))}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {audioOutputMode === 'midi' && connectedOutput ? <Volume2 size={13} color="#6ee7b7" /> : <VolumeX size={13} />}
+                    Sound
+                  </span>
+                  <span style={{ color: '#7dd3fc' }}>
+                    {audioOutputMode === 'midi' ? (connectedOutput ? 'MIDI Out' : 'Web Synth') : 'Web Synth'}
+                  </span>
+                </button>
 
-          <button
-            onClick={() =>
-              setLabelMode((m) => (m === 'all' ? 'c_only' : m === 'c_only' ? 'none' : 'all'))
-            }
-            title="Cycle key labels: All Notes -> C Notes Only -> Hidden"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 9px',
-              borderRadius: '7px',
-              border: '1px solid var(--border-strong)',
-              background: 'var(--bg-panel)',
-              color: 'var(--text-primary)',
-              fontSize: '11.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <Eye size={13} color="#f59e0b" />
-            <span>
-              Labels: {labelMode === 'all' ? 'All' : labelMode === 'c_only' ? 'C Only' : 'Off'}
-            </span>
-          </button>
+                <button
+                  onClick={() => setRangeMode((r) => (r === 'focused' ? 'full_61' : 'focused'))}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Sliders size={13} color="#38bdf8" />
+                    Keys
+                  </span>
+                  <span style={{ color: '#7dd3fc' }}>
+                    {rangeMode === 'full_61' ? '61 Keys' : 'Zoomed'}
+                  </span>
+                </button>
 
-          <button
-            onClick={() => setShowFingering((v) => !v)}
-            title="Show or hide suggested piano finger numbers (1–5) on keys, falling notes, and sheet music"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 9px',
-              borderRadius: '7px',
-              border: `1px solid ${showFingering ? 'rgba(56, 189, 248, 0.5)' : 'var(--border-strong)'}`,
-              background: showFingering ? 'rgba(56, 189, 248, 0.14)' : 'var(--bg-panel)',
-              color: showFingering ? '#38bdf8' : 'var(--text-secondary)',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <span>Fingering: {showFingering ? 'ON' : 'OFF'}</span>
-          </button>
+                <button
+                  onClick={() =>
+                    setLabelMode((m) => (m === 'all' ? 'c_only' : m === 'c_only' ? 'none' : 'all'))
+                  }
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Eye size={13} color="#f59e0b" />
+                    Labels
+                  </span>
+                  <span style={{ color: '#fcd34d' }}>
+                    {labelMode === 'all' ? 'All' : labelMode === 'c_only' ? 'C Only' : 'Off'}
+                  </span>
+                </button>
 
-          <button
-            onClick={() => {
-              setDraftUrl(syncConfig.url);
-              setDraftUserId(syncConfig.userId || '');
-              setDraftPassword('');
-              setSyncMessage('');
-              setSyncModalOpen(true);
-            }}
-            title="Google Sheets Sync & Practice History"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 9px',
-              borderRadius: '7px',
-              border: `1px solid ${isSyncConfigured(syncConfig) ? 'rgba(56, 189, 248, 0.5)' : 'var(--border-strong)'
-                }`,
-              background: isSyncConfigured(syncConfig)
-                ? 'rgba(56, 189, 248, 0.14)'
-                : 'var(--bg-panel)',
-              color: isSyncConfigured(syncConfig) ? '#38bdf8' : 'var(--text-primary)',
-              fontSize: '11.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <Cloud size={13} />
-            <span>
-              {syncStatus === 'syncing'
-                ? 'Syncing...'
-                : isSyncConfigured(syncConfig)
-                  ? `Synced: ${syncConfig.userId}`
-                  : 'Sync'}
-            </span>
-          </button>
+                <button
+                  onClick={() => setShowFingering((v) => !v)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>Fingering</span>
+                  <span style={{ color: showFingering ? '#6ee7b7' : 'var(--text-muted)' }}>
+                    {showFingering ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() =>
+                    setDemoSustainMode((m) => (m === 'auto' ? 'on' : m === 'on' ? 'off' : 'auto'))
+                  }
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>Playback Sustain</span>
+                  <span style={{ color: demoSustainMode === 'off' ? 'var(--text-muted)' : '#7dd3fc' }}>
+                    {demoSustainMode === 'auto' ? 'Auto' : demoSustainMode === 'on' ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    setDraftUrl(syncConfig.url);
+                    setDraftUserId(syncConfig.userId || '');
+                    setDraftPassword('');
+                    setSyncMessage('');
+                    setSyncModalOpen(true);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Cloud size={13} color="#38bdf8" />
+                    Cloud Sync
+                  </span>
+                  <span style={{ color: isSyncConfigured(syncConfig) ? '#6ee7b7' : 'var(--text-muted)' }}>
+                    {syncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : isSyncConfigured(syncConfig)
+                        ? syncConfig.userId
+                        : 'Off'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             onClick={() => setMidiModalOpen(true)}
@@ -2230,10 +2597,9 @@ export default function App() {
               display: 'flex',
               alignItems: 'center',
               gap: '5px',
-              padding: '4px 10px',
+              padding: '4px 9px',
               borderRadius: '7px',
-              border: `1px solid ${connectedDevice ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'
-                }`,
+              border: `1px solid ${connectedDevice ? 'rgba(16, 185, 129, 0.5)' : 'rgba(245, 158, 11, 0.5)'}`,
               background: connectedDevice
                 ? 'rgba(16, 185, 129, 0.16)'
                 : 'rgba(245, 158, 11, 0.14)',
@@ -2248,8 +2614,8 @@ export default function App() {
               {connectedDevice
                 ? connectedDevice.name
                 : midiStatus === 'unsupported'
-                  ? 'MIDI: Use Chrome/Edge'
-                  : 'Connect MIDI'}
+                  ? 'Chrome/Edge'
+                  : 'MIDI'}
             </span>
           </button>
         </div>
@@ -2257,198 +2623,212 @@ export default function App() {
 
       {/* Main Content Layout */}
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
-        {/* Left Practice Library Sidebar */}
-        {activeSection === 'practice' && sidebarOpen && (
+        {/* Left Sidebar: Practice Drills OR Songs */}
+        {showSidebar && sidebarOpen && (
           <aside
             style={{
-              width: '300px',
+              width: '268px',
               flexShrink: 0,
               minHeight: 0,
               overflowY: 'auto',
+              padding: '10px',
               borderRight: '1px solid var(--border-subtle)',
-              background: 'rgba(15, 20, 24, 0.92)',
+              background: 'rgba(18, 22, 30, 0.94)',
               backdropFilter: 'blur(8px)',
               display: 'flex',
               flexDirection: 'column',
-              gap: '9px',
+              gap: '8px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#e2e8f0', fontSize: '12px', fontWeight: 700 }}>
-                <BookOpen size={14} color="#38bdf8" />
-                Practice Library
+                <BookOpen size={13} color={activeSection === 'songs' ? '#34d399' : '#38bdf8'} />
+                {activeSection === 'songs' ? 'Songs' : 'Practice'}
               </div>
               <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                {filteredLessons.length} sessions
+                {filteredLessons.length}
               </span>
             </div>
 
-            {/* Add / Import Song + Open Folder */}
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button
-                onClick={() => setAddSongOpen(true)}
-                style={{
-                  flex: 1,
-                  padding: '9px 10px',
-                  borderRadius: '9px',
-                  border: '1px dashed rgba(56, 189, 248, 0.55)',
-                  background: 'rgba(56, 189, 248, 0.09)',
-                  color: '#7dd3fc',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  cursor: 'pointer',
-                }}
-              >
-                <Plus size={15} />
-                <span>Add / Import Song</span>
-              </button>
-              {isSupabaseConfigured && (
+            {/* Songs section: Add / Import Song + Cloud Auth */}
+            {activeSection === 'songs' && (
+              <div style={{ display: 'flex', gap: '6px' }}>
                 <button
-                  onClick={() => {
-                    if (authUserEmail) {
-                      void handleSupabaseSignOut();
-                    } else {
-                      setAuthError(null);
-                      setAuthModalOpen(true);
-                    }
-                  }}
-                  title={
-                    authUserEmail
-                      ? `Signed in as ${authUserEmail} (click to sign out)`
-                      : 'Sign in to upload or delete cloud songs'
-                  }
+                  onClick={() => setAddSongOpen(true)}
                   style={{
-                    padding: '9px 10px',
-                    borderRadius: '9px',
-                    border: authUserEmail
-                      ? '1px solid rgba(16, 185, 129, 0.45)'
-                      : '1px solid var(--border-strong)',
-                    background: authUserEmail ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-panel)',
-                    color: authUserEmail ? '#6ee7b7' : 'var(--text-secondary)',
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: '8px',
+                    border: '1px dashed rgba(52, 211, 153, 0.5)',
+                    background: 'rgba(16, 185, 129, 0.09)',
+                    color: '#6ee7b7',
+                    fontSize: '12px',
+                    fontWeight: 700,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    gap: '6px',
                     cursor: 'pointer',
                   }}
                 >
-                  {authUserEmail ? <LogOut size={15} /> : <LogIn size={15} />}
+                  <Plus size={14} />
+                  <span>Add Song</span>
+                </button>
+                {isSupabaseConfigured && (
+                  <button
+                    onClick={() => {
+                      if (authUserEmail) {
+                        void handleSupabaseSignOut();
+                      } else {
+                        setAuthError(null);
+                        setAuthModalOpen(true);
+                      }
+                    }}
+                    title={
+                      authUserEmail
+                        ? `Signed in as ${authUserEmail} (click to sign out)`
+                        : 'Sign in to upload or delete cloud songs'
+                    }
+                    style={{
+                      padding: '7px 9px',
+                      borderRadius: '8px',
+                      border: authUserEmail
+                        ? '1px solid rgba(16, 185, 129, 0.45)'
+                        : '1px solid var(--border-strong)',
+                      background: authUserEmail ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-panel)',
+                      color: authUserEmail ? '#6ee7b7' : 'var(--text-secondary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {authUserEmail ? <LogOut size={14} /> : <LogIn size={14} />}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Practice section: Single Infinite Practice entry */}
+            {activeSection === 'practice' && (
+              <button
+                onClick={() => handleConfigureInfinite(infiniteLevel, infiniteHand, infinitePace)}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '9px',
+                  border: mode === 'infinite' ? '1px solid rgba(56, 189, 248, 0.65)' : '1px solid var(--border-subtle)',
+                  background: mode === 'infinite' ? 'rgba(56, 189, 248, 0.13)' : 'var(--bg-panel)',
+                  color: '#f8fafc',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: '#38bdf8' }}>
+                  <InfinityIcon size={14} />
+                  Infinite Practice
+                </span>
+                <span style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Endless</span>
+              </button>
+            )}
+
+            {/* Search Input */}
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search
+                size={13}
+                style={{ position: 'absolute', left: '9px', color: 'var(--text-muted)', pointerEvents: 'none' }}
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={activeSection === 'songs' ? 'Search songs...' : 'Search drills...'}
+                style={{
+                  width: '100%',
+                  padding: '6px 26px 6px 27px',
+                  borderRadius: '7px',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--text-primary)',
+                  fontSize: '11.5px',
+                  outline: 'none',
+                }}
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  style={{
+                    position: 'absolute',
+                    right: '6px',
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    cursor: 'pointer',
+                    padding: '2px',
+                  }}
+                >
+                  <X size={12} />
                 </button>
               )}
             </div>
 
-            {/* Quick Launch: Infinite Practice across 3 levels */}
-            <div
-              style={{
-                padding: '9px 10px',
-                borderRadius: '10px',
-                border: mode === 'infinite' ? '1px solid rgba(56, 189, 248, 0.65)' : '1px solid var(--border-subtle)',
-                background: mode === 'infinite' ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-panel)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px', fontWeight: 700, color: '#f8fafc' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#38bdf8' }}>
-                  <InfinityIcon size={14} />
-                  Infinite Practice
-                </span>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Endless Sight-Read</span>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
-                {(['Beginner', 'Intermediate', 'Expert'] as const).map((lvl) => {
-                  const isActive = mode === 'infinite' && infiniteLevel === lvl;
-                  const c = LEVEL_COLORS[lvl];
-                  return (
-                    <button
-                      key={lvl}
-                      onClick={() => handleConfigureInfinite(lvl, infiniteHand, infinitePace)}
-                      style={{
-                        padding: '5px 4px',
-                        borderRadius: '6px',
-                        border: isActive ? `1px solid ${c.text}` : '1px solid var(--border-subtle)',
-                        background: isActive ? c.bg : 'var(--bg-elevated)',
-                        color: isActive ? c.text : 'var(--text-secondary)',
-                        fontSize: '10.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {lvl === 'Intermediate' ? 'Interm.' : lvl}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Combined Level + Hand Filters */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              <select
+                value={levelFilter}
+                onChange={(e) => setLevelFilter(e.target.value as 'All' | LessonLevel)}
+                aria-label="Filter by level"
+                style={{
+                  padding: '5px 7px',
+                  borderRadius: '7px',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--text-primary)',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="All">All Levels</option>
+                <option value="Beginner">Beginner</option>
+                <option value="Intermediate">Intermediate</option>
+                <option value="Expert">Expert</option>
+                {activeSection === 'songs' && <option value="Imported">Imported</option>}
+              </select>
 
-            {/* Level Filter Tabs */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '3px', background: 'var(--bg-app)', padding: '4px', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
-              {(['All', 'Beginner', 'Intermediate', 'Expert', 'Imported'] as const).map((lvl) => {
-                const active = levelFilter === lvl;
-                return (
-                  <button
-                    key={lvl}
-                    onClick={() => setLevelFilter(lvl)}
-                    style={{
-                      padding: '5px 2px',
-                      borderRadius: '6px',
-                      border: 'none',
-                      background: active ? 'var(--bg-elevated)' : 'transparent',
-                      color: active ? '#f8fafc' : 'var(--text-muted)',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {lvl === 'Beginner' ? 'Beg.' : lvl === 'Intermediate' ? 'Interm.' : lvl === 'Imported' ? 'Import' : lvl}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Hand Filter Tabs */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', background: 'var(--bg-app)', padding: '4px', borderRadius: '9px', border: '1px solid var(--border-subtle)' }}>
-              {(
-                [
-                  { id: 'all', label: 'All Hands' },
-                  { id: 'right', label: 'Right' },
-                  { id: 'left', label: 'Left' },
-                  { id: 'both', label: '2 Hands' },
-                ] as const
-              ).map((h) => {
-                const active = handFilter === h.id;
-                return (
-                  <button
-                    key={h.id}
-                    onClick={() => setHandFilter(h.id)}
-                    style={{
-                      padding: '5px 4px',
-                      borderRadius: '6px',
-                      border: 'none',
-                      background: active ? 'rgba(167, 139, 250, 0.22)' : 'transparent',
-                      color: active ? '#ddd6fe' : 'var(--text-muted)',
-                      fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {h.label}
-                  </button>
-                );
-              })}
+              <select
+                value={handFilter}
+                onChange={(e) => setHandFilter(e.target.value as 'all' | 'right' | 'left' | 'both')}
+                aria-label="Filter by hand"
+                style={{
+                  padding: '5px 7px',
+                  borderRadius: '7px',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--text-primary)',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="all">All Hands</option>
+                <option value="right">Right Hand</option>
+                <option value="left">Left Hand</option>
+                <option value="both">2 Hands</option>
+              </select>
             </div>
 
             {groupedLessons.map(([moduleName, moduleLessons]) => (
-              <div key={moduleName} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#94a3b8', paddingLeft: '4px', marginTop: '4px' }}>
+              <div key={moduleName} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)', paddingLeft: '4px', marginTop: '4px' }}>
                   {moduleName}
                 </div>
                 {moduleLessons.map((item) => {
-                  const active = item.id === lesson.id && mode !== 'freeplay';
+                  const active = item.id === lesson.id && mode !== 'freeplay' && mode !== 'infinite';
                   const lvlStyle = LEVEL_COLORS[item.level];
                   return (
                     <button
@@ -2456,134 +2836,115 @@ export default function App() {
                       onClick={() => handleSelectLesson(item.id)}
                       style={{
                         textAlign: 'left',
-                        padding: '9px 11px',
-                        borderRadius: '10px',
+                        padding: '7px 9px',
+                        borderRadius: '8px',
                         border: active
-                          ? '1px solid rgba(56, 189, 248, 0.6)'
+                          ? '1px solid rgba(56, 189, 248, 0.55)'
                           : '1px solid var(--border-subtle)',
-                        background: active ? 'rgba(56, 189, 248, 0.13)' : 'var(--bg-panel)',
+                        background: active ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-panel)',
                         color: 'var(--text-primary)',
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '4px',
+                        gap: '2px',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
-                        <span style={{ fontSize: '12.5px', fontWeight: 700, lineHeight: 1.25 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 700, lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {item.title}
                         </span>
-                        {item.level === 'Imported' && canManageSong(item) && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              title="Rename song"
-                              onClick={(e) => {
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            title={pinnedSet.has(item.id) ? 'Unpin' : 'Pin to top'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePinLesson(item.id);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
                                 e.stopPropagation();
-                                void handleRenameImportedLesson(item);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
+                                togglePinLesson(item.id);
+                              }
+                            }}
+                            style={{
+                              padding: '2px',
+                              borderRadius: '4px',
+                              color: pinnedSet.has(item.id) ? '#fbbf24' : 'var(--text-muted)',
+                              opacity: pinnedSet.has(item.id) ? 1 : 0.45,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Star size={11} fill={pinnedSet.has(item.id) ? 'currentColor' : 'none'} />
+                          </span>
+                          {item.level === 'Imported' && canManageSong(item) && (
+                            <>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                title="Rename song"
+                                onClick={(e) => {
                                   e.stopPropagation();
                                   void handleRenameImportedLesson(item);
-                                }
-                              }}
-                              style={{
-                                padding: '2px 4px',
-                                borderRadius: '5px',
-                                color: '#7dd3fc',
-                                background: 'rgba(56, 189, 248, 0.12)',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              <Pencil size={12} />
-                            </span>
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              title={item.cloudId ? 'Delete song from Supabase' : 'Remove imported song'}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleDeleteImportedLesson(item);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void handleRenameImportedLesson(item);
+                                  }
+                                }}
+                                style={{
+                                  padding: '2px 4px',
+                                  borderRadius: '4px',
+                                  color: '#7dd3fc',
+                                  background: 'rgba(56, 189, 248, 0.12)',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Pencil size={11} />
+                              </span>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                title={item.cloudId ? 'Delete song from Supabase' : 'Remove imported song'}
+                                onClick={(e) => {
                                   e.stopPropagation();
                                   void handleDeleteImportedLesson(item);
-                                }
-                              }}
-                              style={{
-                                padding: '2px 4px',
-                                borderRadius: '5px',
-                                color: '#fca5a5',
-                                background: 'rgba(239, 68, 68, 0.12)',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              <Trash2 size={12} />
-                            </span>
-                          </span>
-                        )}
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void handleDeleteImportedLesson(item);
+                                  }
+                                }}
+                                style={{
+                                  padding: '2px 4px',
+                                  borderRadius: '4px',
+                                  color: '#fca5a5',
+                                  background: 'rgba(239, 68, 68, 0.12)',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Trash2 size={11} />
+                              </span>
+                            </>
+                          )}
+                        </span>
                       </div>
-                      <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
-                        {item.subtitle}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                        <span
-                          style={{
-                            fontSize: '9.5px',
-                            fontWeight: 700,
-                            padding: '1px 6px',
-                            borderRadius: '999px',
-                            background: lvlStyle.bg,
-                            color: lvlStyle.text,
-                          }}
-                        >
-                          {item.level}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '9.5px',
-                            fontWeight: 600,
-                            padding: '1px 6px',
-                            borderRadius: '999px',
-                            background: 'rgba(148, 163, 184, 0.12)',
-                            color: '#cbd5e1',
-                          }}
-                        >
-                          {item.category}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '9.5px',
-                            fontWeight: 700,
-                            padding: '1px 6px',
-                            borderRadius: '999px',
-                            background:
-                              item.hand === 'left'
-                                ? 'rgba(167, 139, 250, 0.2)'
-                                : item.hand === 'both'
-                                  ? 'rgba(245, 158, 11, 0.18)'
-                                  : 'rgba(56, 189, 248, 0.14)',
-                            color:
-                              item.hand === 'left'
-                                ? '#ddd6fe'
-                                : item.hand === 'both'
-                                  ? '#fcd34d'
-                                  : '#7dd3fc',
-                          }}
-                        >
-                          {item.hand === 'left' ? 'LH' : item.hand === 'both' ? '2H' : 'RH'}
-                        </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                        <span style={{ color: lvlStyle.text, fontWeight: 600 }}>{item.level}</span>
+                        <span>·</span>
+                        <span>{item.hand === 'left' ? 'LH' : item.hand === 'both' ? '2H' : 'RH'}</span>
                       </div>
                     </button>
                   );
@@ -2617,69 +2978,112 @@ export default function App() {
             />
           ) : (
             <>
-              {/* Compact Lesson Header + Action Buttons */}
+              {/* Compact Lesson Header + Target + Transport */}
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <div style={{ minWidth: 0, flex: '1 1 260px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'nowrap', minWidth: 0 }}>
-                    <h1
-                      title={mode === 'freeplay' ? 'Free Play & Chord Explorer' : `${lesson.title} — ${lesson.subtitle}`}
+                <div style={{ minWidth: 0, flex: '1 1 200px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <h1
+                    title={mode === 'freeplay' ? 'Free Play & Chord Explorer' : `${lesson.title} — ${lesson.subtitle}`}
+                    style={{
+                      margin: 0,
+                      fontSize: '15px',
+                      fontWeight: 800,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {mode === 'freeplay' ? 'Free Play' : lesson.title}
+                  </h1>
+                  {mode !== 'freeplay' && (
+                    <span
                       style={{
-                        margin: 0,
-                        fontSize: '15.5px',
-                        fontWeight: 800,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        background: LEVEL_COLORS[lesson.level].bg,
+                        color: LEVEL_COLORS[lesson.level].text,
+                        flexShrink: 0,
                       }}
                     >
-                      {mode === 'freeplay' ? 'Free Play & Chord Explorer' : lesson.title}
-                    </h1>
-                    {mode !== 'freeplay' && (
-                      <>
-                        <span
-                          style={{
-                            fontSize: '10.5px',
-                            fontWeight: 700,
-                            padding: '1px 7px',
-                            borderRadius: '999px',
-                            background: LEVEL_COLORS[lesson.level].bg,
-                            color: LEVEL_COLORS[lesson.level].text,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {lesson.level}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '10.5px',
-                            fontWeight: 600,
-                            padding: '1px 7px',
-                            borderRadius: '999px',
-                            background: 'rgba(245, 158, 11, 0.14)',
-                            color: '#fcd34d',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {lesson.category} • {lesson.hand === 'both' ? 'Both Hands' : lesson.hand === 'left' ? 'Left Hand' : 'Right Hand'}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '11.5px',
-                            color: 'var(--text-muted)',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          — {lesson.subtitle}
-                        </span>
-                      </>
-                    )}
-                  </div>
+                      {lesson.level} · {lesson.hand === 'both' ? '2H' : lesson.hand === 'left' ? 'LH' : 'RH'}
+                    </span>
+                  )}
+                  {mode !== 'freeplay' && targetNotes.length > 0 && (
+                    <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      →{' '}
+                      <strong style={{ color: '#38bdf8' }}>
+                        {targetNotes.map((n) => midiToNoteName(n, Boolean(lesson.useFlats))).join(' + ')}
+                      </strong>
+                      {showFingering && targetFingers && targetFingers.some((f) => f !== undefined) && (
+                        <>
+                          {' '}
+                          <span style={{ fontSize: '10.5px', color: 'var(--text-secondary)' }}>
+                            ({targetFingers
+                              .map((f, idx) => ({ f, h: targetHands?.[idx], idx }))
+                              .filter((item): item is { f: NonNullable<typeof item.f>; h: 'left' | 'right' | undefined; idx: number } => item.f !== undefined)
+                              .map((item, visibleIdx) => {
+                                const showHandPrefix = lesson.hand === 'both' && item.h;
+                                return (
+                                  <span
+                                    key={item.idx}
+                                    style={{ color: item.h === 'left' ? '#c4b5fd' : '#7dd3fc' }}
+                                  >
+                                    {visibleIdx > 0 ? '-' : ''}
+                                    {showHandPrefix ? `${item.h === 'left' ? 'L' : 'R'}${item.f}` : item.f}
+                                  </span>
+                                );
+                              })})
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  )}
                 </div>
 
-                {/* Practice Controls: Infinite Level/Pace, Hands, View, Loop, Start/Stop, Reset */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                {/* Practice Controls */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {mode !== 'freeplay' && (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        background: 'var(--bg-panel)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: '8px',
+                        padding: '2px',
+                        gap: '2px',
+                      }}
+                    >
+                      {MODE_META.map((m) => {
+                        const selected = mode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            onClick={() => handleSelectMode(m.id)}
+                            title={m.shortDesc}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              background: selected ? 'rgba(56, 189, 248, 0.16)' : 'transparent',
+                              color: selected ? '#38bdf8' : 'var(--text-secondary)',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {m.icon}
+                            <span>{m.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {mode === 'infinite' && (
                     <>
                       {/* 3 Level Pills */}
@@ -2700,7 +3104,7 @@ export default function App() {
                               key={lvl}
                               onClick={() => handleConfigureInfinite(lvl, infiniteHand, infinitePace)}
                               style={{
-                                padding: '4px 8px',
+                                padding: '4px 7px',
                                 borderRadius: '6px',
                                 border: 'none',
                                 background: active ? LEVEL_COLORS[lvl].bg : 'transparent',
@@ -2710,7 +3114,7 @@ export default function App() {
                                 cursor: 'pointer',
                               }}
                             >
-                              {lvl === 'Intermediate' ? 'Interm.' : lvl}
+                              {lvl === 'Intermediate' ? 'Int' : lvl === 'Beginner' ? 'Beg' : 'Exp'}
                             </button>
                           );
                         })}
@@ -2730,7 +3134,7 @@ export default function App() {
                         {(
                           [
                             { id: 'wait', label: 'Wait' },
-                            { id: 'metronome', label: 'Beat Flow' },
+                            { id: 'metronome', label: 'Beat' },
                           ] as const
                         ).map((opt) => (
                           <button
@@ -2741,7 +3145,7 @@ export default function App() {
                               resetSession(infiniteLesson, 'infinite', true);
                             }}
                             style={{
-                              padding: '4px 8px',
+                              padding: '4px 7px',
                               borderRadius: '6px',
                               border: 'none',
                               background: infinitePace === opt.id ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
@@ -2774,9 +3178,9 @@ export default function App() {
                         >
                           {(
                             [
-                              { id: 'both', label: 'Both Hands' },
-                              { id: 'left', label: 'Left Only' },
-                              { id: 'right', label: 'Right Only' },
+                              { id: 'both', label: '2H' },
+                              { id: 'left', label: 'LH' },
+                              { id: 'right', label: 'RH' },
                             ] as const
                           ).map((opt) => {
                             const selectedHand = mode === 'infinite' ? infiniteHand === opt.id : handPracticeFilter === opt.id;
@@ -2792,12 +3196,12 @@ export default function App() {
                                   }
                                 }}
                                 style={{
-                                  padding: '5px 8px',
+                                  padding: '4px 7px',
                                   borderRadius: '6px',
                                   border: 'none',
                                   background: selectedHand ? 'rgba(167, 139, 250, 0.25)' : 'transparent',
                                   color: selectedHand ? '#ddd6fe' : 'var(--text-secondary)',
-                                  fontSize: '11.5px',
+                                  fontSize: '11px',
                                   fontWeight: 700,
                                   cursor: 'pointer',
                                 }}
@@ -2821,21 +3225,21 @@ export default function App() {
                       >
                         {(
                           [
-                            { id: 'both', label: 'Sheet + Fall' },
-                            { id: 'sheet', label: 'Sheet Only' },
-                            { id: 'highway', label: 'Fall Only' },
+                            { id: 'both', label: 'Both' },
+                            { id: 'sheet', label: 'Sheet' },
+                            { id: 'highway', label: 'Fall' },
                           ] as const
                         ).map((opt) => (
                           <button
                             key={opt.id}
                             onClick={() => setNotationView(opt.id)}
                             style={{
-                              padding: '5px 9px',
+                              padding: '4px 7px',
                               borderRadius: '6px',
                               border: 'none',
                               background: notationView === opt.id ? 'var(--bg-elevated)' : 'transparent',
                               color: notationView === opt.id ? '#38bdf8' : 'var(--text-secondary)',
-                              fontSize: '11.5px',
+                              fontSize: '11px',
                               fontWeight: 700,
                               cursor: 'pointer',
                             }}
@@ -2845,29 +3249,130 @@ export default function App() {
                         ))}
                       </div>
 
-                      {/* Loop Drill Toggle (hidden in Infinite since Infinite never ends) */}
-                      {mode !== 'infinite' && (
-                        <button
-                          onClick={() => setLoopEnabled((v) => !v)}
-                          title="Auto-repeat this drill with a count-in bar before every repeat"
-                          style={{
-                            padding: '5px 9px',
-                            borderRadius: '7px',
-                            border: `1px solid ${loopEnabled ? 'rgba(16, 185, 129, 0.55)' : 'var(--border-strong)'}`,
-                            background: loopEnabled ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-panel)',
-                            color: loopEnabled ? '#6ee7b7' : 'var(--text-secondary)',
-                            fontWeight: 700,
-                            fontSize: '11.5px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Repeat size={13} />
-                          <span>Loop: {loopEnabled ? 'ON' : 'OFF'}</span>
-                        </button>
-                      )}
+                      {/* Loop Drill Toggle + A-B Bar Range */}
+                      {mode !== 'infinite' && (() => {
+                        const lastEv = lesson.events[lesson.events.length - 1];
+                        const totalBars = lastEv
+                          ? Math.max(1, Math.ceil((lastEv.startBeat + lastEv.durationBeats) / lesson.timeSignature[0]))
+                          : 1;
+                        return (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <button
+                              onClick={() => setLoopEnabled((v) => !v)}
+                              title={loopEnabled ? 'Loop: ON (click to disable)' : 'Loop: OFF (click to auto-repeat)'}
+                              aria-label="Toggle Loop"
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '7px',
+                                border: `1px solid ${loopEnabled ? 'rgba(16, 185, 129, 0.55)' : 'var(--border-strong)'}`,
+                                background: loopEnabled ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-panel)',
+                                color: loopEnabled ? '#6ee7b7' : 'var(--text-secondary)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Repeat size={13} />
+                            </button>
+                            {loopEnabled && totalBars > 1 && (
+                              loopRange ? (
+                                <div
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    padding: '2px 6px',
+                                    borderRadius: '7px',
+                                    background: 'rgba(16, 185, 129, 0.12)',
+                                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                                    fontSize: '10.5px',
+                                    color: '#6ee7b7',
+                                    fontWeight: 700,
+                                  }}
+                                  title="Loop specific bar range (A–B)"
+                                >
+                                  <span>Bars</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={loopRange[1]}
+                                    value={loopRange[0]}
+                                    onChange={(e) => {
+                                      const start = Math.max(1, Math.min(loopRange[1], Number(e.target.value) || 1));
+                                      setLoopRange([start, loopRange[1]]);
+                                    }}
+                                    style={{
+                                      width: '32px',
+                                      padding: '1px 2px',
+                                      borderRadius: '4px',
+                                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                                      background: 'var(--bg-app)',
+                                      color: '#f1f5f9',
+                                      fontSize: '10.5px',
+                                      textAlign: 'center',
+                                    }}
+                                  />
+                                  <span>–</span>
+                                  <input
+                                    type="number"
+                                    min={loopRange[0]}
+                                    max={totalBars}
+                                    value={loopRange[1]}
+                                    onChange={(e) => {
+                                      const end = Math.max(loopRange[0], Math.min(totalBars, Number(e.target.value) || loopRange[0]));
+                                      setLoopRange([loopRange[0], end]);
+                                    }}
+                                    style={{
+                                      width: '32px',
+                                      padding: '1px 2px',
+                                      borderRadius: '4px',
+                                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                                      background: 'var(--bg-app)',
+                                      color: '#f1f5f9',
+                                      fontSize: '10.5px',
+                                      textAlign: 'center',
+                                    }}
+                                  />
+                                  <button
+                                    onClick={() => setLoopRange(null)}
+                                    title="Loop entire lesson"
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      color: '#94a3b8',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      cursor: 'pointer',
+                                      padding: '0 2px',
+                                    }}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={() => setLoopRange([1, Math.min(4, totalBars)])}
+                                  title="Set A–B bar range to loop"
+                                  style={{
+                                    padding: '4px 7px',
+                                    borderRadius: '7px',
+                                    border: '1px solid var(--border-strong)',
+                                    background: 'var(--bg-panel)',
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  A–B
+                                </button>
+                              )
+                            )}
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
 
@@ -3012,42 +3517,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 5 Practice Modes Strip (compact single-row pills) */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                {MODE_META.map((m) => {
-                  const selected = mode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      onClick={() => handleSelectMode(m.id)}
-                      title={m.shortDesc}
-                      style={{
-                        flex: '1 1 120px',
-                        padding: '4px 8px',
-                        borderRadius: '7px',
-                        border: selected
-                          ? '1px solid rgba(56, 189, 248, 0.7)'
-                          : '1px solid var(--border-subtle)',
-                        background: selected ? 'rgba(56, 189, 248, 0.16)' : 'var(--bg-panel)',
-                        color: selected ? '#f8fafc' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', color: selected ? '#38bdf8' : 'var(--text-muted)' }}>
-                        {m.icon}
-                      </span>
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: selected ? '#38bdf8' : 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                        {m.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
               {/* Unified Tempo + Metronome + Step Scrubber Bar */}
               <TempoCoachBar
                 mode={mode === 'infinite' ? infinitePace : mode}
@@ -3100,40 +3569,6 @@ export default function App() {
                         onChange={(e) => handleJumpToStep(Number(e.target.value))}
                         style={{ flex: 1, minWidth: '80px', accentColor: '#38bdf8', cursor: 'pointer' }}
                       />
-                      <button
-                        onClick={() =>
-                          setDemoSustainMode((m) => (m === 'auto' ? 'on' : m === 'on' ? 'off' : 'auto'))
-                        }
-                        title="Control sustain pedal during playback: Auto (uses MIDI CC64), Always ON (re-pedals per bar), or OFF"
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: `1px solid ${demoSustainMode === 'on'
-                            ? 'rgba(16, 185, 129, 0.55)'
-                            : demoSustainMode === 'auto'
-                              ? 'rgba(56, 189, 248, 0.45)'
-                              : 'var(--border-strong)'
-                            }`,
-                          background:
-                            demoSustainMode === 'on'
-                              ? 'rgba(16, 185, 129, 0.16)'
-                              : demoSustainMode === 'auto'
-                                ? 'rgba(56, 189, 248, 0.14)'
-                                : 'var(--bg-elevated)',
-                          color:
-                            demoSustainMode === 'on'
-                              ? '#6ee7b7'
-                              : demoSustainMode === 'auto'
-                                ? '#7dd3fc'
-                                : 'var(--text-muted)',
-                          fontSize: '10.5px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        Sustain: {demoSustainMode === 'auto' ? 'Auto' : demoSustainMode === 'on' ? 'ON' : 'OFF'}
-                      </button>
                       {Math.abs(scrollOffsetBeats) > 0.1 && (
                         <button
                           onClick={() => setScrollOffsetBeats(0)}
@@ -3157,39 +3592,25 @@ export default function App() {
                 }
               />
 
-              {/* Music Sheet (Grand Staff Score) + Vertical Slider */}
+              {/* Music Sheet (Grand Staff Score) */}
               {showMusicSheet && (
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <SheetMusic
-                        lesson={lesson}
-                        mode={isAutoPreviewing ? 'demo' : mode === 'infinite' ? infinitePace : mode}
-                        currentStepIndex={currentStepIndex}
-                        currentBeat={currentBeat}
-                        activeNotes={activeNotes}
-                        performances={performances}
-                        showFingering={showFingering}
-                        onToggleFingering={() => setShowFingering((v) => !v)}
-                        height={effectiveSheetHeight}
-                        isExpanded={expandedPanel === 'sheet'}
-                        onToggleExpand={() => toggleExpandPanel('sheet')}
-                        scrollOffsetBeats={scrollOffsetBeats}
-                        onScrollOffsetChange={setScrollOffsetBeats}
-                        onJumpToStep={handleJumpToStep}
-                      />
-                    </div>
-                    <VerticalHeightSlider
-                      label="Sheet"
-                      value={effectiveSheetHeight}
-                      min={125}
-                      max={360}
-                      accentColor="#38bdf8"
-                      isExpanded={expandedPanel === 'sheet'}
-                      onChange={handleSetSheetHeight}
-                      onToggleExpand={() => toggleExpandPanel('sheet')}
-                    />
-                  </div>
+                  <SheetMusic
+                    lesson={lesson}
+                    mode={isAutoPreviewing ? 'demo' : mode === 'infinite' ? infinitePace : mode}
+                    currentStepIndex={currentStepIndex}
+                    currentBeat={currentBeat}
+                    activeNotes={activeNotes}
+                    performances={performances}
+                    showFingering={showFingering}
+                    onToggleFingering={() => setShowFingering((v) => !v)}
+                    height={effectiveSheetHeight}
+                    isExpanded={expandedPanel === 'sheet'}
+                    onToggleExpand={() => toggleExpandPanel('sheet')}
+                    scrollOffsetBeats={scrollOffsetBeats}
+                    onScrollOffsetChange={setScrollOffsetBeats}
+                    onJumpToStep={handleJumpToStep}
+                  />
                   <HorizontalSplitHandle
                     label="Music Sheet"
                     onDragDelta={(dy) => handleSetSheetHeight(effectiveSheetHeight + dy)}
@@ -3203,127 +3624,77 @@ export default function App() {
                   style={{
                     background: 'var(--bg-panel)',
                     border: '1px solid var(--border-subtle)',
-                    borderRadius: '12px',
-                    padding: '16px 20px',
+                    borderRadius: '10px',
+                    padding: '10px 14px',
                     display: 'flex',
-                    flexWrap: 'wrap',
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     gap: '12px',
                   }}
                 >
-                  <div>
-                    <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-muted)', fontWeight: 700 }}>
-                      Live Chord &amp; Note Detector
-                    </div>
-                    <div style={{ fontSize: '28px', fontWeight: 800, color: liveChord ? '#34d399' : '#38bdf8' }}>
-                      {liveChord
-                        ? liveChord
-                        : activeNotes.size > 0
-                          ? Array.from(activeNotes)
-                            .sort((a, b) => a - b)
-                            .map((n) => midiToNoteName(n, Boolean(lesson.useFlats)))
-                            .join('  •  ')
-                          : 'Play your MIDI Keyboard'}
-                    </div>
+                  <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', fontWeight: 700 }}>
+                    Live Chord
                   </div>
-                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', maxWidth: '460px' }}>
-                    Try pressing C4 + E4 + G4 for <strong>C Major</strong>, or D3 + F4 + A4 + C5 + E5 for{' '}
-                    <strong>Dm9</strong>. Watch every note appear live on the Grand Staff above.
+                  <div style={{ fontSize: '22px', fontWeight: 800, color: liveChord ? '#34d399' : '#38bdf8' }}>
+                    {liveChord
+                      ? liveChord
+                      : activeNotes.size > 0
+                        ? Array.from(activeNotes)
+                          .sort((a, b) => a - b)
+                          .map((n) => midiToNoteName(n, Boolean(lesson.useFlats)))
+                          .join(' · ')
+                        : 'Play any keys'}
                   </div>
                 </div>
               )}
 
-              {/* Live Feedback Banner */}
-              <div
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: '8px',
-                  background: feedbackColors.bg,
-                  border: `1px solid ${feedbackColors.border}`,
-                  color: feedbackColors.text,
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span>{feedbackBanner.text}</span>
-                {mode !== 'freeplay' && targetNotes.length > 0 && (
-                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                    Target:{' '}
-                    <strong style={{ color: '#38bdf8' }}>
-                      {targetNotes.map((n) => midiToNoteName(n, Boolean(lesson.useFlats))).join(' + ')}
-                    </strong>
-                    {showFingering && targetFingers && targetFingers.some((f) => f !== undefined) && (
-                      <>
-                        {' '}• Finger{' '}
-                        <strong style={{ color: '#f8fafc' }}>
-                          {targetFingers
-                            .map((f, idx) => ({ f, h: targetHands?.[idx], idx }))
-                            .filter((item): item is { f: NonNullable<typeof item.f>; h: 'left' | 'right' | undefined; idx: number } => item.f !== undefined)
-                            .map((item, visibleIdx) => {
-                              const showHandPrefix = lesson.hand === 'both' && item.h;
-                              return (
-                                <span
-                                  key={item.idx}
-                                  style={{ color: item.h === 'left' ? '#c4b5fd' : '#7dd3fc' }}
-                                >
-                                  {visibleIdx > 0 ? '-' : ''}
-                                  {showHandPrefix ? `${item.h === 'left' ? 'L' : 'R'}${item.f}` : item.f}
-                                </span>
-                              );
-                            })}
-                        </strong>
-                      </>
-                    )}
-                  </span>
-                )}
-              </div>
+              {/* Live Feedback Bar (only shown on hits/warnings/errors) */}
+              {mode !== 'freeplay' && feedbackBanner.tone !== 'neutral' && (
+                <div
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: '7px',
+                    background: feedbackColors.bg,
+                    border: `1px solid ${feedbackColors.border}`,
+                    color: feedbackColors.text,
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                  }}
+                >
+                  <span>{feedbackBanner.text}</span>
+                </div>
+              )}
             </>
           )}
 
-          {/* Falling Notes Waterfall + Interactive Piano Keyboard + Vertical Sliders */}
+          {/* Falling Notes Waterfall + Interactive Piano Keyboard */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
             {showFallingNotes && (
               <>
-                <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <FallingNotes
-                      lesson={lesson}
-                      mode={isAutoPreviewing ? 'demo' : mode === 'infinite' ? infinitePace : mode}
-                      currentStepIndex={currentStepIndex}
-                      currentBeat={currentBeat}
-                      isPlaying={isPlaying}
-                      isPaused={isPaused}
-                      countInBeatsLeft={countInBeatsLeft}
-                      performances={performances}
-                      minMidi={keyboardMin}
-                      maxMidi={keyboardMax}
-                      activeNotes={activeNotes}
-                      showFingering={showFingering}
-                      height={effectiveWaterfallHeight}
-                      expanded={expandedPanel === 'waterfall' || notationView === 'highway'}
-                      onToggleExpand={() => toggleExpandPanel('waterfall')}
-                      scrollOffsetBeats={scrollOffsetBeats}
-                      onScrollOffsetChange={setScrollOffsetBeats}
-                      onJumpToStep={handleJumpToStep}
-                    />
-                  </div>
-                  <VerticalHeightSlider
-                    label="Fall"
-                    value={effectiveWaterfallHeight}
-                    min={110}
-                    max={440}
-                    accentColor="#a78bfa"
-                    isExpanded={expandedPanel === 'waterfall'}
-                    onChange={handleSetWaterfallHeight}
-                    onToggleExpand={() => toggleExpandPanel('waterfall')}
-                  />
-                </div>
+                <FallingNotes
+                  lesson={lesson}
+                  mode={isAutoPreviewing ? 'demo' : mode === 'infinite' ? infinitePace : mode}
+                  currentStepIndex={currentStepIndex}
+                  currentBeat={currentBeat}
+                  isPlaying={isPlaying}
+                  isPaused={isPaused}
+                  countInBeatsLeft={countInBeatsLeft}
+                  performances={performances}
+                  minMidi={keyboardMin}
+                  maxMidi={keyboardMax}
+                  activeNotes={activeNotes}
+                  showFingering={showFingering}
+                  height={effectiveWaterfallHeight}
+                  expanded={expandedPanel === 'waterfall' || notationView === 'highway'}
+                  onToggleExpand={() => toggleExpandPanel('waterfall')}
+                  scrollOffsetBeats={scrollOffsetBeats}
+                  onScrollOffsetChange={setScrollOffsetBeats}
+                  onJumpToStep={handleJumpToStep}
+                />
                 <HorizontalSplitHandle
                   label="Falling Notes"
                   onDragDelta={(dy) => handleSetWaterfallHeight(effectiveWaterfallHeight + dy)}
@@ -3331,83 +3702,46 @@ export default function App() {
               </>
             )}
 
-            <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <PianoKeyboard
-                  minMidi={keyboardMin}
-                  maxMidi={keyboardMax}
-                  activeNotes={activeNotes}
-                  targetNotes={targetNotes}
-                  targetFingers={targetFingers}
-                  targetHands={targetHands}
-                  showFingering={showFingering}
-                  wrongNotes={wrongNotes}
-                  hitNotes={hitNotes}
-                  labelMode={labelMode}
-                  attachedAbove={showFallingNotes}
-                  height={effectivePianoHeight}
-                  onPressNote={(midi) => handleNoteOn(midi, 90, 'Mouse')}
-                  onReleaseNote={handleNoteOff}
-                />
-              </div>
-              <VerticalHeightSlider
-                label="Keys"
-                value={effectivePianoHeight}
-                min={88}
-                max={240}
-                accentColor="#10b981"
-                isExpanded={expandedPanel === 'piano'}
-                onChange={handleSetPianoHeight}
-                onToggleExpand={() => toggleExpandPanel('piano')}
-              />
-            </div>
+            <PianoKeyboard
+              minMidi={keyboardMin}
+              maxMidi={keyboardMax}
+              activeNotes={activeNotes}
+              targetNotes={targetNotes}
+              targetFingers={targetFingers}
+              targetHands={targetHands}
+              showFingering={showFingering}
+              wrongNotes={wrongNotes}
+              hitNotes={hitNotes}
+              labelMode={labelMode}
+              attachedAbove={showFallingNotes}
+              height={effectivePianoHeight}
+              onPressNote={(midi) => handleNoteOn(midi, 90, 'Mouse')}
+              onReleaseNote={handleNoteOff}
+            />
             <HorizontalSplitHandle
               label="Piano Keyboard"
               onDragDelta={(dy) => handleSetPianoHeight(effectivePianoHeight + dy)}
             />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', color: 'var(--text-muted)', padding: '2px 4px 0', flexWrap: 'wrap', gap: '6px' }}>
-              <span>
-                Finger guide: <strong>1</strong>=Thumb • <strong>2</strong>=Index • <strong>3</strong>=Middle • <strong>4</strong>=Ring • <strong>5</strong>=Pinky
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {hasCustomLayoutSizes && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 4px 0' }}>
                 <button
-                  onClick={() => toggleExpandPanel('piano')}
+                  onClick={resetLayoutSizes}
                   style={{
                     padding: '2px 7px',
                     borderRadius: '5px',
-                    border: '1px solid var(--border-strong)',
-                    background: expandedPanel === 'piano' ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-panel)',
-                    color: expandedPanel === 'piano' ? '#6ee7b7' : 'var(--text-secondary)',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                    background: 'rgba(56, 189, 248, 0.12)',
+                    color: '#7dd3fc',
                     fontSize: '10px',
                     fontWeight: 700,
                     cursor: 'pointer',
                   }}
                 >
-                  {expandedPanel === 'piano' ? 'Restore Keys' : 'Expand Keys'}
+                  Reset Sizes
                 </button>
-                {hasCustomLayoutSizes && (
-                  <button
-                    onClick={resetLayoutSizes}
-                    style={{
-                      padding: '2px 7px',
-                      borderRadius: '5px',
-                      border: '1px solid rgba(56, 189, 248, 0.4)',
-                      background: 'rgba(56, 189, 248, 0.12)',
-                      color: '#7dd3fc',
-                      fontSize: '10px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Reset Sizes
-                  </button>
-                )}
-                <span>
-                  No MIDI cable handy? Click keys above or use QWERTY keys <strong>A–L</strong> (C4–D5) &amp; <strong>W E T Y U O P</strong> (sharps)
-                </span>
               </div>
-            </div>
+            )}
           </div>
         </main>
       </div>

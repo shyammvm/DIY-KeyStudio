@@ -104,18 +104,6 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
   const startBeatGrid = Math.max(0, Math.floor(windowMinBeat));
   const endBeatGrid = Math.min(measureCount * beatsPerMeasure, Math.ceil(windowMaxBeat));
 
-  const progressPct =
-    lesson.events.length > 0
-      ? Math.min(
-          100,
-          Math.round(
-            ((mode === 'wait' ? currentStepIndex : Object.keys(performances).length) /
-              lesson.events.length) *
-              100
-          )
-        )
-      : 0;
-
   useEffect(() => {
     const el = trackRef.current;
     if (!el || !onScrollOffsetChange) return;
@@ -160,90 +148,44 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
   };
 
   const targetNoteSet = useMemo(() => new Set(activeEvent?.notes ?? []), [activeEvent]);
+  const smoothGlideTransition =
+    mode === 'wait' && !isPlaying ? 'bottom 150ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
 
   return (
     <div
       style={{
-        background: 'linear-gradient(180deg, #070b12 0%, #0b111d 100%)',
-        border: '1px solid rgba(148,163,184,0.2)',
+        background: 'linear-gradient(180deg, #090d14 0%, #0d121b 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.07)',
         borderBottom: 'none',
         borderRadius: '10px 10px 0 0',
+        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.04)',
         overflow: 'hidden',
         position: 'relative',
         userSelect: 'none',
       }}
     >
-      {/* Compact Header Overlay Strip */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '10px',
-          padding: '5px 10px',
-          background: 'rgba(15, 23, 42, 0.85)',
-          borderBottom: '1px solid rgba(148, 163, 184, 0.12)',
-          fontSize: '10.5px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-          <span style={{ fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-            Falling Notes
-          </span>
-          <span
-            style={{
-              padding: '1px 6px',
-              borderRadius: '999px',
-              background: 'rgba(56, 189, 248, 0.14)',
-              color: '#38bdf8',
-              fontWeight: 700,
-            }}
-          >
-            {beatsPerMeasure}/4
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-muted)' }}>
-            <span style={{ width: '7px', height: '7px', borderRadius: '2px', background: '#38bdf8' }} />
-            RH
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-muted)' }}>
-            <span style={{ width: '7px', height: '7px', borderRadius: '2px', background: '#a78bfa' }} />
-            LH
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-muted)' }}>
-            <span style={{ width: '7px', height: '7px', borderRadius: '2px', background: '#10b981' }} />
-            Hit
-          </span>
-        </div>
-
+      {/* Minimal Floating Controls (top-right corner) */}
+      {(onToggleExpand || (Math.abs(scrollOffsetBeats) > 0.1 && onScrollOffsetChange)) && (
         <div
           style={{
-            flex: 1,
-            minWidth: 0,
-            textAlign: 'center',
-            color: countInBeatsLeft !== null ? '#fcd34d' : 'var(--text-muted)',
-            fontWeight: countInBeatsLeft !== null ? 800 : 500,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            position: 'absolute',
+            top: '7px',
+            right: '10px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            zIndex: 14,
           }}
-          title={activeEvent?.hint || lesson.subtitle}
         >
-          {countInBeatsLeft !== null
-            ? `Count-in: ${countInBeatsLeft}...`
-            : activeEvent?.hint
-              ? `Hint: ${activeEvent.hint}`
-              : 'Notes fall straight onto each key • Drag or scroll to browse'}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexShrink: 0 }}>
           {Math.abs(scrollOffsetBeats) > 0.1 && onScrollOffsetChange && (
             <button
               onClick={() => onScrollOffsetChange(0)}
               style={{
-                padding: '1px 7px',
+                padding: '2px 8px',
                 borderRadius: '999px',
-                border: '1px solid rgba(56, 189, 248, 0.5)',
-                background: 'rgba(56, 189, 248, 0.16)',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                background: 'rgba(15, 18, 24, 0.78)',
+                backdropFilter: 'blur(6px)',
                 color: '#7dd3fc',
                 fontSize: '10px',
                 fontWeight: 700,
@@ -253,19 +195,16 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
               Follow
             </button>
           )}
-          <span style={{ color: '#38bdf8', fontWeight: 700 }}>{progressPct}%</span>
-          <span style={{ color: 'var(--text-muted)' }}>
-            Step {Math.min(currentStepIndex + 1, lesson.events.length)}/{lesson.events.length}
-          </span>
           {onToggleExpand && (
             <button
               onClick={onToggleExpand}
               title={expanded ? 'Restore Waterfall height' : 'Expand Falling Notes Waterfall'}
               style={{
                 padding: '2px 7px',
-                borderRadius: '5px',
-                border: '1px solid var(--border-strong)',
-                background: expanded ? 'rgba(56, 189, 248, 0.18)' : 'var(--bg-elevated)',
+                borderRadius: '6px',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                background: expanded ? 'rgba(56, 189, 248, 0.18)' : 'rgba(15, 18, 24, 0.72)',
+                backdropFilter: 'blur(6px)',
                 color: expanded ? '#38bdf8' : 'var(--text-secondary)',
                 fontSize: '10px',
                 fontWeight: 700,
@@ -280,7 +219,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
             </button>
           )}
         </div>
-      </div>
+      )}
 
       {/* Pixel-aligned Piano Roll Waterfall Stage (0 6px matches PianoKeyboard key inset) */}
       <div style={{ padding: '0 6px' }}>
@@ -297,6 +236,8 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
             overflow: 'hidden',
             cursor: onScrollOffsetChange ? 'ns-resize' : 'default',
             touchAction: 'none',
+            WebkitMaskImage: 'linear-gradient(180deg, transparent 0%, black 12%, black 100%)',
+            maskImage: 'linear-gradient(180deg, transparent 0%, black 12%, black 100%)',
           }}
         >
           {/* White key lane dividers & C octave guides */}
@@ -321,6 +262,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                     : isTargetLane
                       ? 'linear-gradient(180deg, transparent 45%, rgba(56, 189, 248, 0.1) 100%)'
                       : 'transparent',
+                  transition: 'background 140ms ease',
                   pointerEvents: 'none',
                 }}
               >
@@ -364,6 +306,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                       : 'rgba(2, 6, 23, 0.42)',
                   borderLeft: '1px solid rgba(15, 23, 42, 0.6)',
                   borderRight: '1px solid rgba(15, 23, 42, 0.6)',
+                  transition: 'background 140ms ease',
                   pointerEvents: 'none',
                   zIndex: 1,
                 }}
@@ -389,6 +332,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                   bottom: `${bottomPx}px`,
                   height: '1px',
                   background: isBar ? 'rgba(148, 163, 184, 0.24)' : 'rgba(148, 163, 184, 0.08)',
+                  transition: smoothGlideTransition,
                   pointerEvents: 'none',
                   zIndex: 2,
                 }}
@@ -475,9 +419,8 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                       onJumpToStep(idx);
                     }
                   }}
-                  title={`${noteLabel}${finger ? ` (Finger ${finger})` : ''} — Bar ${
-                    Math.floor(ev.startBeat / beatsPerMeasure) + 1
-                  } (click to jump)`}
+                  title={`${noteLabel}${finger ? ` (Finger ${finger})` : ''} — Bar ${Math.floor(ev.startBeat / beatsPerMeasure) + 1
+                    } (click to jump)`}
                   style={{
                     position: 'absolute',
                     left: `${col.leftPercent}%`,
@@ -487,9 +430,11 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                     padding: '0 1px',
                     zIndex: black ? (isCurrent ? 8 : 6) : isCurrent ? 7 : 4,
                     cursor: onJumpToStep ? 'pointer' : 'default',
+                    transition: smoothGlideTransition,
                   }}
                 >
                   <div
+                    className={isCurrent && !isHit && !isMissed ? 'fall-target-note' : undefined}
                     style={{
                       width: '100%',
                       height: '100%',
@@ -500,6 +445,7 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
                         isCurrent || isHittingLine
                           ? '0 0 12px rgba(56, 189, 248, 0.55), inset 0 -3px 0 rgba(255,255,255,0.45)'
                           : 'inset 0 -2px 0 rgba(255,255,255,0.22), 0 2px 6px rgba(0,0,0,0.35)',
+                      transition: 'background 180ms ease, border-color 180ms ease, box-shadow 180ms ease',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
@@ -549,6 +495,31 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
             });
           })}
 
+          {/* Active Key Hit Flares at the Hit Line */}
+          {Array.from(activeNotes).map((midi) => {
+            const col = layout.keyColumns.get(midi);
+            if (!col) return null;
+            const isTarget = targetNoteSet.has(midi);
+            const flareColor = isTarget ? 'rgba(52, 211, 153, 0.85)' : 'rgba(251, 191, 36, 0.75)';
+            return (
+              <div
+                key={`flare-${midi}`}
+                className="fall-hit-flare"
+                style={{
+                  position: 'absolute',
+                  left: `${col.leftPercent + col.widthPercent / 2}%`,
+                  bottom: '-4px',
+                  width: `${Math.max(col.widthPercent * 1.4, 2.2)}%`,
+                  height: '16px',
+                  borderRadius: '999px',
+                  background: `radial-gradient(ellipse at center, ${flareColor} 0%, transparent 72%)`,
+                  pointerEvents: 'none',
+                  zIndex: 13,
+                }}
+              />
+            );
+          })}
+
           {/* Hit Line Glow & Paused Badge */}
           <div
             style={{
@@ -584,6 +555,40 @@ export const FallingNotes: React.FC<FallingNotesProps> = ({
               }}
             >
               PAUSED
+            </div>
+          )}
+
+          {countInBeatsLeft !== null && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                pointerEvents: 'none',
+                zIndex: 15,
+              }}
+            >
+              <div
+                style={{
+                  minWidth: '58px',
+                  height: '58px',
+                  borderRadius: '999px',
+                  background: 'rgba(15, 18, 24, 0.78)',
+                  backdropFilter: 'blur(6px)',
+                  border: '2px solid rgba(56, 189, 248, 0.55)',
+                  boxShadow: '0 8px 28px rgba(0, 0, 0, 0.45)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '26px',
+                  fontWeight: 900,
+                  color: '#7dd3fc',
+                }}
+              >
+                {countInBeatsLeft}
+              </div>
             </div>
           )}
         </div>
