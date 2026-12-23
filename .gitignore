@@ -7,3 +7,4 @@ dist-ssr
 .venv-yt
 
 *.mid
+docs/google-apps-script.gs

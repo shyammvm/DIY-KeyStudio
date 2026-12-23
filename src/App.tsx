@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Cloud,
   Compass,
   Flame,
   FolderOpen,
@@ -59,9 +60,25 @@ import { AddSongModal } from './components/AddSongModal';
 import { MidiSetupModal } from './components/MidiSetupModal';
 import { PianoKeyboard } from './components/PianoKeyboard';
 import { SessionSummaryModal } from './components/SessionSummaryModal';
+import { SyncModal } from './components/SyncModal';
 import { SheetMusic } from './components/SheetMusic';
 import { TempoCoachBar } from './components/TempoCoachBar';
 import { TheoryLab } from './components/TheoryLab';
+import {
+  DEFAULT_PROGRESS,
+  DEFAULT_SYNC_URL,
+  hashPassword,
+  isSyncConfigured,
+  loadProgress,
+  loadSyncConfig,
+  pullProgressFromSheet,
+  pushProgressToSheet,
+  saveProgress,
+  saveSyncConfig,
+  type PracticeProgress,
+  type SyncConfig,
+  type SyncedSessionEntry,
+} from './services/sheetSync';
 import { assignFingeringToEvents, resolveNoteHands } from './utils/fingering';
 
 const MODE_META: Array<{
@@ -267,6 +284,170 @@ export default function App() {
   const [performances, setPerformances] = useState<Record<string, EventPerformance>>({});
   const [wrongNoteCount, setWrongNoteCount] = useState<number>(0);
   const [summaryModal, setSummaryModal] = useState<SessionSummary | null>(null);
+
+  // Persisted practice progress & Google Sheets sync
+  const [progress, setProgress] = useState<PracticeProgress>(loadProgress);
+  const [syncConfig, setSyncConfig] = useState<SyncConfig>(loadSyncConfig);
+  const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
+  const [draftUrl, setDraftUrl] = useState<string>(syncConfig.url);
+  const [draftUserId, setDraftUserId] = useState<string>(syncConfig.userId || '');
+  const [draftPassword, setDraftPassword] = useState<string>('');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'ok' | 'error'>('idle');
+  const [syncMessage, setSyncMessage] = useState<string>('');
+  const hasPulledOnMountRef = useRef<boolean>(false);
+  const syncConfigRef = useRef<SyncConfig>(syncConfig);
+  syncConfigRef.current = syncConfig;
+
+  useEffect(() => {
+    saveProgress(progress);
+  }, [progress]);
+
+  useEffect(() => {
+    saveSyncConfig(syncConfig);
+  }, [syncConfig]);
+
+  const pushToSheet = useCallback(
+    async (
+      nextProgress: PracticeProgress,
+      sessionEntry: SyncedSessionEntry | null = null,
+      cfg: SyncConfig = syncConfigRef.current
+    ) => {
+      if (!isSyncConfigured(cfg)) return;
+      setSyncStatus('syncing');
+      setSyncMessage('');
+      try {
+        await pushProgressToSheet(cfg, nextProgress, sessionEntry);
+        const nowIso = new Date().toISOString();
+        setSyncConfig((prev) => ({ ...prev, lastSyncedAt: nowIso }));
+        setSyncStatus('ok');
+        setSyncMessage('Saved to Google Sheet');
+      } catch (err) {
+        setSyncStatus('error');
+        setSyncMessage(err instanceof Error ? err.message : 'Could not reach Google Sheet');
+      }
+    },
+    []
+  );
+
+  const pullFromSheet = useCallback(
+    async (cfg: SyncConfig = syncConfigRef.current, localProgress: PracticeProgress = progress) => {
+      if (!isSyncConfigured(cfg)) return;
+      setSyncStatus('syncing');
+      setSyncMessage('');
+      try {
+        const data = await pullProgressFromSheet(cfg);
+        if (data.progress) {
+          setProgress(data.progress);
+        } else if (data.isNew) {
+          await pushToSheet(localProgress, null, cfg);
+          setSyncMessage('New profile created & synced');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        setSyncConfig((prev) => ({ ...prev, lastSyncedAt: nowIso }));
+        setSyncStatus('ok');
+        setSyncMessage(data.progress ? 'Synced with your account' : 'Connected');
+      } catch (err) {
+        setSyncStatus('error');
+        setSyncMessage(err instanceof Error ? err.message : 'Could not reach Google Sheet');
+      }
+    },
+    [progress, pushToSheet]
+  );
+
+  useEffect(() => {
+    if (!hasPulledOnMountRef.current && isSyncConfigured(syncConfig)) {
+      hasPulledOnMountRef.current = true;
+      void pullFromSheet(syncConfig, progress);
+    }
+  }, [syncConfig, progress, pullFromSheet]);
+
+  const handleSaveSync = useCallback(async () => {
+    const cleanUser = draftUserId.trim();
+    const cleanUrl = draftUrl.trim() || DEFAULT_SYNC_URL;
+    if (!cleanUrl) {
+      setSyncStatus('error');
+      setSyncMessage('Enter your Apps Script Web App URL');
+      return;
+    }
+    if (!cleanUser) {
+      setSyncStatus('error');
+      setSyncMessage('Enter a username');
+      return;
+    }
+    const nextHash = draftPassword
+      ? await hashPassword(cleanUser, draftPassword)
+      : cleanUser === syncConfig.userId
+        ? syncConfig.passHash
+        : '';
+    if (!nextHash) {
+      setSyncStatus('error');
+      setSyncMessage('Enter a password');
+      return;
+    }
+    const nextCfg: SyncConfig = {
+      ...syncConfig,
+      url: cleanUrl,
+      userId: cleanUser,
+      passHash: nextHash,
+    };
+    setSyncConfig(nextCfg);
+    setDraftPassword('');
+    await pullFromSheet(nextCfg, progress);
+  }, [draftUrl, draftUserId, draftPassword, syncConfig, progress, pullFromSheet]);
+
+  const handleSignOutSync = useCallback(() => {
+    setSyncConfig((prev) => ({ ...prev, userId: '', passHash: '', lastSyncedAt: null }));
+    setDraftUserId('');
+    setDraftPassword('');
+    setSyncStatus('idle');
+    setSyncMessage('Signed out');
+  }, []);
+
+  const handleExportProgressJson = useCallback(() => {
+    const blob = new Blob([JSON.stringify(progress, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `diy-key-studio-progress-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [progress]);
+
+  const handleImportProgressJson = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          const merged: PracticeProgress = { ...DEFAULT_PROGRESS, ...parsed };
+          setProgress(merged);
+          setSyncStatus('ok');
+          setSyncMessage('Imported local JSON backup');
+          if (isSyncConfigured(syncConfigRef.current)) {
+            void pushToSheet(merged);
+          }
+        } catch {
+          setSyncStatus('error');
+          setSyncMessage('Invalid JSON backup file');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    },
+    [pushToSheet]
+  );
+
+  const handleResetProgress = useCallback(() => {
+    setProgress(DEFAULT_PROGRESS);
+    setSyncStatus('ok');
+    setSyncMessage('Local progress reset');
+    if (isSyncConfigured(syncConfigRef.current)) {
+      void pushToSheet(DEFAULT_PROGRESS);
+    }
+  }, [pushToSheet]);
 
   // Mutable refs for animation loop & high-precision MIDI callbacks
   const activeNotesRef = useRef<Set<number>>(new Set());
@@ -853,6 +1034,10 @@ export default function App() {
 
       // Continuous loop mode for uninterrupted practice drills
       if (loopEnabledRef.current) {
+        setProgress((prev) => ({
+          ...prev,
+          totalReps: (prev.totalReps || 0) + 1,
+        }));
         if (curMode === 'wait') {
           setCurrentStepIndex(0);
           stepIndexRef.current = 0;
@@ -910,7 +1095,7 @@ export default function App() {
       const tendency: SessionSummary['tendency'] =
         meanOffset < -40 ? 'rushing' : meanOffset > 40 ? 'dragging' : 'steady';
 
-      setSummaryModal({
+      const summaryPayload: SessionSummary = {
         lessonId: curLesson.id,
         lessonTitle: curLesson.title,
         mode: curMode,
@@ -926,9 +1111,49 @@ export default function App() {
         startBpm: startBpmRef.current,
         endBpm: bpmRef.current,
         tendency,
+      };
+      setSummaryModal(summaryPayload);
+
+      const nowIso = new Date().toISOString();
+      const sessionEntry: SyncedSessionEntry = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        date: nowIso,
+        lessonId: curLesson.id,
+        title: curLesson.title,
+        mode: curMode,
+        accuracyPercent,
+        hitEvents,
+        totalEvents: total,
+        wrongNoteCount: finalWrongCount,
+        startBpm: startBpmRef.current,
+        endBpm: bpmRef.current,
+        tendency,
+      };
+
+      setProgress((prev) => {
+        const prevLesson = prev.lessons?.[curLesson.id];
+        const nextProgress: PracticeProgress = {
+          totalReps: (prev.totalReps || 0) + 1,
+          lessons: {
+            ...(prev.lessons || {}),
+            [curLesson.id]: {
+              attempts: (prevLesson?.attempts || 0) + 1,
+              completions: (prevLesson?.completions || 0) + 1,
+              bestAccuracy: Math.max(prevLesson?.bestAccuracy || 0, accuracyPercent),
+              lastAccuracy: accuracyPercent,
+              bestBpm: Math.max(prevLesson?.bestBpm || 0, bpmRef.current),
+              lastPlayedAt: nowIso,
+            },
+          },
+          sessions: [sessionEntry, ...(prev.sessions || [])].slice(0, 50),
+        };
+        if (isSyncConfigured(syncConfigRef.current)) {
+          void pushToSheet(nextProgress, sessionEntry);
+        }
+        return nextProgress;
       });
     },
-    []
+    [pushToSheet]
   );
 
   // Flash helper for visual key feedback
@@ -1877,6 +2102,43 @@ export default function App() {
             }}
           >
             <span>Fingering: {showFingering ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setDraftUrl(syncConfig.url);
+              setDraftUserId(syncConfig.userId || '');
+              setDraftPassword('');
+              setSyncMessage('');
+              setSyncModalOpen(true);
+            }}
+            title="Google Sheets Sync & Practice History"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '4px 9px',
+              borderRadius: '7px',
+              border: `1px solid ${
+                isSyncConfigured(syncConfig) ? 'rgba(56, 189, 248, 0.5)' : 'var(--border-strong)'
+              }`,
+              background: isSyncConfigured(syncConfig)
+                ? 'rgba(56, 189, 248, 0.14)'
+                : 'var(--bg-panel)',
+              color: isSyncConfigured(syncConfig) ? '#38bdf8' : 'var(--text-primary)',
+              fontSize: '11.5px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Cloud size={13} />
+            <span>
+              {syncStatus === 'syncing'
+                ? 'Syncing...'
+                : isSyncConfigured(syncConfig)
+                  ? `Synced: ${syncConfig.userId}`
+                  : 'Sync'}
+            </span>
           </button>
 
           <button
@@ -3068,6 +3330,27 @@ export default function App() {
         isOpen={addSongOpen}
         onClose={() => setAddSongOpen(false)}
         onAddLesson={handleAddCustomLesson}
+      />
+
+      <SyncModal
+        isOpen={syncModalOpen}
+        onClose={() => setSyncModalOpen(false)}
+        syncConfig={syncConfig}
+        draftUrl={draftUrl}
+        draftUserId={draftUserId}
+        draftPassword={draftPassword}
+        syncStatus={syncStatus}
+        syncMessage={syncMessage}
+        progress={progress}
+        onChangeDraftUrl={setDraftUrl}
+        onChangeDraftUserId={setDraftUserId}
+        onChangeDraftPassword={setDraftPassword}
+        onSaveSync={() => void handleSaveSync()}
+        onPushNow={() => void pushToSheet(progress)}
+        onSignOut={handleSignOutSync}
+        onExportJson={handleExportProgressJson}
+        onImportJson={handleImportProgressJson}
+        onResetProgress={handleResetProgress}
       />
     </div>
   );
