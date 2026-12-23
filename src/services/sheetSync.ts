@@ -1,4 +1,5 @@
 import type { PracticeMode, SessionSummary } from '../types/music';
+import { isSupabaseConfigured, supabase } from './supabaseClient';
 
 export const PROGRESS_STORAGE_KEY = 'diy_key_studio_progress_v1';
 export const SYNC_CONFIG_STORAGE_KEY = 'diy_key_studio_sync_v1';
@@ -106,6 +107,9 @@ export async function hashPassword(userId: string, password: string): Promise<st
 }
 
 export function isSyncConfigured(cfg: SyncConfig): boolean {
+  if (isSupabaseConfigured) {
+    return Boolean(cfg.userId && cfg.passHash);
+  }
   return Boolean(cfg.url && cfg.userId && cfg.passHash);
 }
 
@@ -114,6 +118,22 @@ export async function pushProgressToSheet(
   progress: PracticeProgress,
   sessionEntry: SyncedSessionEntry | null = null
 ): Promise<{ savedAt?: string }> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.rpc('push_practice_progress', {
+      p_user_id: cfg.userId.trim().toLowerCase(),
+      p_pass_hash: cfg.passHash,
+      p_progress: progress,
+    });
+    if (error) {
+      throw new Error(error.message || 'Supabase sync failed');
+    }
+    const result = data as { ok?: boolean; error?: string; savedAt?: string } | null;
+    if (!result?.ok) {
+      throw new Error(result?.error || 'Supabase sync failed');
+    }
+    return { savedAt: result.savedAt };
+  }
+
   const res = await fetch(cfg.url, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -135,6 +155,29 @@ export async function pushProgressToSheet(
 export async function pullProgressFromSheet(
   cfg: SyncConfig
 ): Promise<{ progress: PracticeProgress | null; isNew?: boolean }> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.rpc('pull_practice_progress', {
+      p_user_id: cfg.userId.trim().toLowerCase(),
+      p_pass_hash: cfg.passHash,
+    });
+    if (error) {
+      throw new Error(error.message || 'Failed to load from Supabase');
+    }
+    const result = data as {
+      ok?: boolean;
+      error?: string;
+      progress?: Partial<PracticeProgress> | null;
+      isNew?: boolean;
+    } | null;
+    if (!result?.ok) {
+      throw new Error(result?.error || 'Failed to load from Supabase');
+    }
+    return {
+      progress: result.progress ? { ...DEFAULT_PROGRESS, ...result.progress } : null,
+      isNew: Boolean(result.isNew),
+    };
+  }
+
   const res = await fetch(cfg.url, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },

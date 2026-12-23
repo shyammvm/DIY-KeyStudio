@@ -10,6 +10,7 @@
     "yt-server": "sh -c 'if [ -x .venv-yt/bin/python3 ]; then exec .venv-yt/bin/python3 server/yt_midi_server.py; else exec python3 server/yt_midi_server.py; fi'"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "lucide-react": "^0.469.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -22,4 +23,3 @@
     "vite": "^6.0.5"
   }
 }
-

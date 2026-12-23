@@ -58,6 +58,12 @@ export interface Lesson {
   useFlats?: boolean;
   /** Optional relative path inside src/songs/ for folder-loaded songs */
   sourceRelPath?: string;
+  /** Supabase song row ID for cloud-stored songs */
+  cloudId?: string;
+  /** Supabase Storage object path inside midi-songs bucket */
+  storagePath?: string;
+  /** Supabase Auth user ID of the uploader */
+  ownerId?: string | null;
   tip: string;
   events: LessonNoteEvent[];
 }

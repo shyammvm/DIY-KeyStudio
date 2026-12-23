@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, ExternalLink, FileMusic, Loader2, Play, Plus, RefreshCw, Square, Upload, X, Youtube } from 'lucide-react';
 import type { Lesson } from '../types/music';
 import { audioEngine } from '../services/audioEngine';
+import { isSupabaseConfigured } from '../services/supabaseClient';
+import { uploadSongToSupabase } from '../services/supabaseSongs';
 import {
   arrayBufferToBase64,
   encodeLessonToMidiBase64,
@@ -14,6 +16,7 @@ interface AddSongModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddLesson: (lesson: Lesson) => void;
+  syncCredentials?: { userId: string; passHash: string };
 }
 
 const README_YT_GUIDE_URL =
@@ -53,6 +56,7 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
   isOpen,
   onClose,
   onAddLesson,
+  syncCredentials,
 }) => {
   const [tab, setTab] = useState<'midi' | 'youtube' | 'text'>('midi');
   const [title, setTitle] = useState('My Practice Song');
@@ -340,27 +344,36 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
       useFlats,
     };
 
-    if (canUseLocalYtMidi) {
+    if (isSupabaseConfigured && syncCredentials?.userId && syncCredentials?.passHash) {
       setSavingToFolder(true);
       try {
         const midiBase64 =
           tab === 'text' || !rawMidiBase64
             ? encodeLessonToMidiBase64(finalLesson)
             : rawMidiBase64;
-        const res = await fetch('/api/songs/save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: finalLesson.title, midiBase64 }),
-        });
-        if (res.ok) {
-          const saved = (await res.json()) as { relPath?: string };
-          if (saved.relPath) {
-            finalLesson.sourceRelPath = saved.relPath;
-            finalLesson.subtitle = `${finalLesson.events.length} steps • From src/songs/`;
-          }
+        const uploaded = await uploadSongToSupabase(
+          {
+            title: finalLesson.title,
+            module: 'Cloud Library',
+            bpm: finalLesson.defaultBpm,
+            timeSignature: finalLesson.timeSignature,
+            useFlats: Boolean(finalLesson.useFlats),
+            midiBase64,
+          },
+          syncCredentials
+        );
+        if ('cloudId' in uploaded) {
+          finalLesson.id = `cloud-${uploaded.cloudId}`;
+          finalLesson.cloudId = uploaded.cloudId;
+          finalLesson.storagePath = uploaded.storagePath;
+          finalLesson.ownerId = uploaded.ownerId;
+          finalLesson.module = 'Cloud Library';
+          finalLesson.subtitle = `${finalLesson.events.length} steps • Supabase`;
+        } else {
+          console.warn('Supabase upload skipped:', uploaded.error);
         }
       } catch {
-        // Still add to current session if saving to disk fails
+        // Still add to current session if cloud upload fails
       } finally {
         setSavingToFolder(false);
       }
@@ -878,10 +891,12 @@ export const AddSongModal: React.FC<AddSongModalProps> = ({
           ) : null}
         </div>
 
-        {/* Permanent Save Tip */}
+        {/* Cloud Storage Tip */}
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', background: 'var(--bg-app)', padding: '9px 11px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
-          <strong>Want to keep a song permanently?</strong> Copy any <code>.mid</code> / <code>.midi</code> file into{' '}
-          <code>src/songs/</code> — it loads automatically into your library (and stays there when built/deployed).
+          <strong>Cloud Library:</strong>{' '}
+          {isSupabaseConfigured
+            ? 'Songs added while signed in are saved to Supabase Storage and cached locally in your browser.'
+            : 'Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local to save songs to Supabase.'}
         </div>
 
         {/* Footer Buttons */}

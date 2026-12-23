@@ -4,14 +4,16 @@ import {
   Cloud,
   Compass,
   Flame,
-  FolderOpen,
   GraduationCap,
   Headphones,
   Infinity as InfinityIcon,
   Keyboard,
+  LogIn,
+  LogOut,
   Menu,
   Music,
   Pause,
+  Pencil,
   Play,
   Plus,
   Repeat,
@@ -53,6 +55,8 @@ import {
 } from './utils/musicTheory';
 import { createInfiniteLesson, generateInfinitePhrase } from './utils/infiniteGenerator';
 import { loadFolderSongs } from './data/songsLoader';
+import { isSupabaseConfigured, supabase } from './services/supabaseClient';
+import { deleteSongFromSupabase, renameSongInSupabase } from './services/supabaseSongs';
 import { useWakeLock } from './utils/useWakeLock';
 import { FallingNotes } from './components/FallingNotes';
 import { HorizontalSplitHandle, VerticalHeightSlider } from './components/LayoutResizeControls';
@@ -152,6 +156,25 @@ export default function App() {
   const [infiniteLesson, setInfiniteLesson] = useState<Lesson>(() => createInfiniteLesson('Beginner', 'both'));
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [notationView, setNotationView] = useState<NotationViewMode>('both');
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authEmail, setAuthEmail] = useState<string>('');
+  const [authPassword, setAuthPassword] = useState<string>('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!supabase) return;
+    void supabase.auth.getUser().then(({ data }) => {
+      setAuthUserEmail(data.user?.email ?? null);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUserEmail(session?.user?.email ?? null);
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,11 +187,11 @@ export default function App() {
   }, []);
 
   const allLessons = useMemo(() => {
-    const customRelPaths = new Set(
-      customLessons.map((l) => l.sourceRelPath).filter((p): p is string => Boolean(p))
+    const customCloudIds = new Set(
+      customLessons.map((l) => l.cloudId).filter((id): id is string => Boolean(id))
     );
     const dedupedFolder = folderLessons.filter(
-      (l) => !l.sourceRelPath || !customRelPaths.has(l.sourceRelPath)
+      (l) => !l.cloudId || !customCloudIds.has(l.cloudId)
     );
     return [...customLessons, ...dedupedFolder, ...LESSONS];
   }, [customLessons, folderLessons]);
@@ -320,10 +343,16 @@ export default function App() {
         const nowIso = new Date().toISOString();
         setSyncConfig((prev) => ({ ...prev, lastSyncedAt: nowIso }));
         setSyncStatus('ok');
-        setSyncMessage('Saved to Google Sheet');
+        setSyncMessage(isSupabaseConfigured ? 'Saved to Supabase' : 'Saved to Google Sheet');
       } catch (err) {
         setSyncStatus('error');
-        setSyncMessage(err instanceof Error ? err.message : 'Could not reach Google Sheet');
+        setSyncMessage(
+          err instanceof Error
+            ? err.message
+            : isSupabaseConfigured
+              ? 'Could not reach Supabase'
+              : 'Could not reach Google Sheet'
+        );
       }
     },
     []
@@ -349,7 +378,13 @@ export default function App() {
         setSyncMessage(data.progress ? 'Synced with your account' : 'Connected');
       } catch (err) {
         setSyncStatus('error');
-        setSyncMessage(err instanceof Error ? err.message : 'Could not reach Google Sheet');
+        setSyncMessage(
+          err instanceof Error
+            ? err.message
+            : isSupabaseConfigured
+              ? 'Could not reach Supabase'
+              : 'Could not reach Google Sheet'
+        );
       }
     },
     [progress, pushToSheet]
@@ -365,7 +400,7 @@ export default function App() {
   const handleSaveSync = useCallback(async () => {
     const cleanUser = draftUserId.trim();
     const cleanUrl = draftUrl.trim() || DEFAULT_SYNC_URL;
-    if (!cleanUrl) {
+    if (!isSupabaseConfigured && !cleanUrl) {
       setSyncStatus('error');
       setSyncMessage('Enter your Apps Script Web App URL');
       return;
@@ -628,8 +663,8 @@ export default function App() {
     } else if (targetMode === 'infinite') {
       setFeedbackBanner({
         text: `Infinite Practice (${targetLesson.level}): ${infinitePaceRef.current === 'wait'
-            ? 'Play each highlighted note to keep scrolling endlessly!'
-            : 'Click Start Flow for continuous metronome sight-reading!'
+          ? 'Play each highlighted note to keep scrolling endlessly!'
+          : 'Click Start Flow for continuous metronome sight-reading!'
           }`,
         tone: 'neutral',
       });
@@ -654,32 +689,81 @@ export default function App() {
     }
   };
 
-  const canManageSongsFolder = import.meta.env.DEV;
-
-  const handleOpenSongsFolder = async () => {
-    if (!canManageSongsFolder) return;
-    try {
-      await fetch('/api/songs/open-folder', { method: 'POST' });
-    } catch {
-      // ignore if dev server endpoint is unavailable
+  const handleSupabaseSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(error.message);
+      return;
     }
+    setAuthPassword('');
+    setAuthModalOpen(false);
+  };
+
+  const handleSupabaseSignOut = async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+  };
+
+  const canManageSong = useCallback(
+    (item: Lesson) => {
+      if (!item.cloudId) return true;
+      const currentUser = syncConfig.userId.trim().toLowerCase();
+      return Boolean(currentUser && syncConfig.passHash && item.ownerId && item.ownerId.toLowerCase() === currentUser);
+    },
+    [syncConfig.userId, syncConfig.passHash]
+  );
+
+  const handleRenameImportedLesson = async (item: Lesson) => {
+    if (!canManageSong(item)) return;
+    const rawNext = window.prompt('Rename song:', item.title);
+    if (rawNext === null) return;
+    const nextTitle = rawNext.trim();
+    if (!nextTitle || nextTitle === item.title) return;
+
+    if (item.cloudId && isSupabaseConfigured) {
+      const res = await renameSongInSupabase(item.cloudId, nextTitle, {
+        userId: syncConfig.userId,
+        passHash: syncConfig.passHash,
+      });
+      if (res.error) {
+        window.alert(`Could not rename song: ${res.error}`);
+        return;
+      }
+    }
+
+    const applyTitle = (list: Lesson[]) =>
+      list.map((l) =>
+        l.id === item.id || (item.cloudId && l.cloudId === item.cloudId)
+          ? { ...l, title: nextTitle }
+          : l
+      );
+    setCustomLessons(applyTitle);
+    setFolderLessons(applyTitle);
   };
 
   const handleDeleteImportedLesson = async (item: Lesson) => {
-    if (item.sourceRelPath && canManageSongsFolder) {
-      try {
-        await fetch('/api/songs/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ relPath: item.sourceRelPath }),
-        });
-      } catch {
-        // still remove from UI list
+    if (!canManageSong(item)) return;
+    if (item.cloudId && isSupabaseConfigured) {
+      const res = await deleteSongFromSupabase(item.cloudId, item.storagePath, {
+        userId: syncConfig.userId,
+        passHash: syncConfig.passHash,
+      });
+      if (res.error) {
+        window.alert(`Could not delete song: ${res.error}`);
+        return;
       }
     }
     const remainingCustom = customLessons.filter((l) => l.id !== item.id);
     const remainingFolder = folderLessons.filter(
-      (l) => l.id !== item.id && (!item.sourceRelPath || l.sourceRelPath !== item.sourceRelPath)
+      (l) => l.id !== item.id && (!item.cloudId || l.cloudId !== item.cloudId)
     );
     setCustomLessons(remainingCustom);
     setFolderLessons(remainingFolder);
@@ -904,9 +988,9 @@ export default function App() {
       const barNum = Math.floor(targetEv.startBeat / curLesson.timeSignature[0]) + 1;
       setFeedbackBanner({
         text: `Jumped to Step ${clampedIdx + 1} (Bar ${barNum}) — ${modeRef.current === 'wait' ||
-            (modeRef.current === 'infinite' && infinitePaceRef.current === 'wait')
-            ? 'press the highlighted blue key(s)!'
-            : 'click Resume or Practice Spot (Wait).'
+          (modeRef.current === 'infinite' && infinitePaceRef.current === 'wait')
+          ? 'press the highlighted blue key(s)!'
+          : 'click Resume or Practice Spot (Wait).'
           }`,
         tone: 'neutral',
       });
@@ -2119,9 +2203,8 @@ export default function App() {
               gap: '5px',
               padding: '4px 9px',
               borderRadius: '7px',
-              border: `1px solid ${
-                isSyncConfigured(syncConfig) ? 'rgba(56, 189, 248, 0.5)' : 'var(--border-strong)'
-              }`,
+              border: `1px solid ${isSyncConfigured(syncConfig) ? 'rgba(56, 189, 248, 0.5)' : 'var(--border-strong)'
+                }`,
               background: isSyncConfigured(syncConfig)
                 ? 'rgba(56, 189, 248, 0.14)'
                 : 'var(--bg-panel)',
@@ -2223,23 +2306,36 @@ export default function App() {
                 <Plus size={15} />
                 <span>Add / Import Song</span>
               </button>
-              {canManageSongsFolder && (
+              {isSupabaseConfigured && (
                 <button
-                  onClick={() => void handleOpenSongsFolder()}
-                  title="Open src/songs/ folder to manage .mid files"
+                  onClick={() => {
+                    if (authUserEmail) {
+                      void handleSupabaseSignOut();
+                    } else {
+                      setAuthError(null);
+                      setAuthModalOpen(true);
+                    }
+                  }}
+                  title={
+                    authUserEmail
+                      ? `Signed in as ${authUserEmail} (click to sign out)`
+                      : 'Sign in to upload or delete cloud songs'
+                  }
                   style={{
                     padding: '9px 10px',
                     borderRadius: '9px',
-                    border: '1px solid var(--border-strong)',
-                    background: 'var(--bg-panel)',
-                    color: 'var(--text-secondary)',
+                    border: authUserEmail
+                      ? '1px solid rgba(16, 185, 129, 0.45)'
+                      : '1px solid var(--border-strong)',
+                    background: authUserEmail ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-panel)',
+                    color: authUserEmail ? '#6ee7b7' : 'var(--text-secondary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor: 'pointer',
                   }}
                 >
-                  <FolderOpen size={15} />
+                  {authUserEmail ? <LogOut size={15} /> : <LogIn size={15} />}
                 </button>
               )}
             </div>
@@ -2377,35 +2473,64 @@ export default function App() {
                         <span style={{ fontSize: '12.5px', fontWeight: 700, lineHeight: 1.25 }}>
                           {item.title}
                         </span>
-                        {item.level === 'Imported' && (
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            title={item.sourceRelPath ? 'Delete song file from src/songs/' : 'Remove imported song'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteImportedLesson(item);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
+                        {item.level === 'Imported' && canManageSong(item) && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title="Rename song"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRenameImportedLesson(item);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void handleRenameImportedLesson(item);
+                                }
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '5px',
+                                color: '#7dd3fc',
+                                background: 'rgba(56, 189, 248, 0.12)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Pencil size={12} />
+                            </span>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title={item.cloudId ? 'Delete song from Supabase' : 'Remove imported song'}
+                              onClick={(e) => {
                                 e.stopPropagation();
                                 void handleDeleteImportedLesson(item);
-                              }
-                            }}
-                            style={{
-                              padding: '2px 4px',
-                              borderRadius: '5px',
-                              color: '#fca5a5',
-                              background: 'rgba(239, 68, 68, 0.12)',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <Trash2 size={12} />
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void handleDeleteImportedLesson(item);
+                                }
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '5px',
+                                color: '#fca5a5',
+                                background: 'rgba(239, 68, 68, 0.12)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </span>
                           </span>
                         )}
                       </div>
@@ -2984,10 +3109,10 @@ export default function App() {
                           padding: '3px 8px',
                           borderRadius: '6px',
                           border: `1px solid ${demoSustainMode === 'on'
-                              ? 'rgba(16, 185, 129, 0.55)'
-                              : demoSustainMode === 'auto'
-                                ? 'rgba(56, 189, 248, 0.45)'
-                                : 'var(--border-strong)'
+                            ? 'rgba(16, 185, 129, 0.55)'
+                            : demoSustainMode === 'auto'
+                              ? 'rgba(56, 189, 248, 0.45)'
+                              : 'var(--border-strong)'
                             }`,
                           background:
                             demoSustainMode === 'on'
@@ -3330,6 +3455,7 @@ export default function App() {
         isOpen={addSongOpen}
         onClose={() => setAddSongOpen(false)}
         onAddLesson={handleAddCustomLesson}
+        syncCredentials={{ userId: syncConfig.userId, passHash: syncConfig.passHash }}
       />
 
       <SyncModal
@@ -3352,6 +3478,113 @@ export default function App() {
         onImportJson={handleImportProgressJson}
         onResetProgress={handleResetProgress}
       />
+
+      {authModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(2, 6, 23, 0.72)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 60,
+            padding: '16px',
+          }}
+          onClick={() => setAuthModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleSupabaseSignIn(e)}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '380px',
+              background: 'var(--bg-panel)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: '14px',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              Sign in to Supabase Cloud Library
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+              Sign in with your Supabase Auth user to upload or delete cloud MIDI songs.
+            </div>
+            <input
+              type="email"
+              required
+              placeholder="Email"
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+              style={{
+                padding: '9px 11px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-app)',
+                color: 'var(--text-primary)',
+                fontSize: '13px',
+              }}
+            />
+            <input
+              type="password"
+              required
+              placeholder="Password"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              style={{
+                padding: '9px 11px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-app)',
+                color: 'var(--text-primary)',
+                fontSize: '13px',
+              }}
+            />
+            {authError && (
+              <div style={{ fontSize: '12px', color: '#fda4af' }}>{authError}</div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg-panel-alt)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={authBusy}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#10b981',
+                  color: '#052e16',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: authBusy ? 'wait' : 'pointer',
+                }}
+              >
+                {authBusy ? 'Signing in...' : 'Sign In'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

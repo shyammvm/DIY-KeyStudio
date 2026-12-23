@@ -6,6 +6,7 @@ import {
   type PracticeProgress,
   type SyncConfig,
 } from '../services/sheetSync';
+import { isSupabaseConfigured } from '../services/supabaseClient';
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -111,7 +112,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Cloud size={20} color="#38bdf8" />
             <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
-              Google Sheets Sync &amp; History
+              {isSupabaseConfigured ? 'Cloud Sync & History' : 'Google Sheets Sync & History'}
             </h2>
           </div>
           <button
@@ -176,7 +177,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             onChange={(e) => onChangeDraftPassword(e.target.value)}
           />
 
-          {hasUrlConfigured ? (
+          {isSupabaseConfigured ? null : hasUrlConfigured ? (
             <details style={{ marginBottom: '4px' }}>
               <summary
                 style={{
