@@ -162,7 +162,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           <input
             type="text"
             style={inputStyle}
-            placeholder="e.g. shyam"
+            placeholder="Choose or enter a username"
             value={draftUserId}
             onChange={(e) => onChangeDraftUserId(e.target.value)}
           />
