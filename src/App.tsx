@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   Cloud,
   Compass,
   Flame,
@@ -67,6 +68,7 @@ import { HorizontalSplitHandle } from './components/LayoutResizeControls';
 import { AddSongModal } from './components/AddSongModal';
 import { MidiSetupModal } from './components/MidiSetupModal';
 import { PianoKeyboard } from './components/PianoKeyboard';
+import { PracticeDashboardModal } from './components/PracticeDashboardModal';
 import { SessionSummaryModal } from './components/SessionSummaryModal';
 import { SyncModal } from './components/SyncModal';
 import { SheetMusic } from './components/SheetMusic';
@@ -75,6 +77,7 @@ import { TheoryLab } from './components/TheoryLab';
 import {
   DEFAULT_PROGRESS,
   DEFAULT_SYNC_URL,
+  getLessonGrade,
   hashPassword,
   isSyncConfigured,
   loadProgress,
@@ -88,6 +91,7 @@ import {
   type SyncedSessionEntry,
 } from './services/sheetSync';
 import { assignFingeringToEvents, resolveNoteHands } from './utils/fingering';
+import { computeDailyStreakSummary, getLocalDateKey } from './utils/practiceStats';
 
 const MODE_META: Array<{
   id: PracticeMode;
@@ -177,6 +181,13 @@ function loadUiPrefs(): UiPrefs {
   }
 }
 
+function findNextUncompletedLessonId(lessonsList: Lesson[], prog: PracticeProgress): string {
+  const practiceOnly = lessonsList.filter((l) => l.level !== 'Imported' && l.category !== 'Repertoire');
+  const pool = practiceOnly.length > 0 ? practiceOnly : lessonsList;
+  const next = pool.find((l) => (prog.lessons?.[l.id]?.completions || 0) === 0);
+  return (next ?? pool[0] ?? LESSONS[0]).id;
+}
+
 export default function App() {
   useWakeLock(true);
   const initialPrefs = useMemo(() => loadUiPrefs(), []);
@@ -191,9 +202,13 @@ export default function App() {
   const [customLessons, setCustomLessons] = useState<Lesson[]>([]);
   const [folderLessons, setFolderLessons] = useState<Lesson[]>([]);
   const [addSongOpen, setAddSongOpen] = useState<boolean>(false);
-  const [selectedLessonId, setSelectedLessonId] = useState<string>(LESSONS[0].id);
+  const hasUserSelectedLessonRef = useRef(false);
+  const [selectedLessonId, setSelectedLessonId] = useState<string>(() =>
+    findNextUncompletedLessonId(LESSONS, loadProgress())
+  );
   const [levelFilter, setLevelFilter] = useState<'All' | LessonLevel>('All');
   const [handFilter, setHandFilter] = useState<'all' | 'right' | 'left' | 'both'>('all');
+  const [completionFilter, setCompletionFilter] = useState<'all' | 'done' | 'not_done'>('all');
   const [handPracticeFilter, setHandPracticeFilter] = useState<'both' | 'left' | 'right'>('both');
   const [mode, setMode] = useState<PracticeMode>('wait');
   const [infiniteLevel, setInfiniteLevel] = useState<SkillLevel>('Beginner');
@@ -406,6 +421,11 @@ export default function App() {
   const [progress, setProgress] = useState<PracticeProgress>(loadProgress);
   const [syncConfig, setSyncConfig] = useState<SyncConfig>(loadSyncConfig);
   const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
+  const [dashboardOpen, setDashboardOpen] = useState<boolean>(false);
+  const lastNoteActivityRef = useRef<number>(0);
+  const isPausedRef = useRef<boolean>(isPaused);
+  isPausedRef.current = isPaused;
+  const dailyStreak = useMemo(() => computeDailyStreakSummary(progress), [progress]);
   const [draftUrl, setDraftUrl] = useState<string>(syncConfig.url);
   const [draftUserId, setDraftUserId] = useState<string>(syncConfig.userId || '');
   const [draftPassword, setDraftPassword] = useState<string>('');
@@ -418,6 +438,34 @@ export default function App() {
   useEffect(() => {
     saveProgress(progress);
   }, [progress]);
+
+  // Track active daily practice time (flushed every 5s while actively playing or within 20s of note input)
+  useEffect(() => {
+    let bufferedSeconds = 0;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const inActiveRun = isPlayingRef.current && modeRef.current !== 'demo' && !isPausedRef.current;
+      const recentlyPlayedNote = Date.now() - lastNoteActivityRef.current < 20_000;
+      if (inActiveRun || recentlyPlayedNote) {
+        bufferedSeconds += 1;
+      }
+      if (bufferedSeconds >= 5) {
+        const delta = bufferedSeconds;
+        bufferedSeconds = 0;
+        const todayKey = getLocalDateKey();
+        setProgress((prev) => ({
+          ...prev,
+          dailyPracticeSeconds: {
+            ...(prev.dailyPracticeSeconds ?? {}),
+            [todayKey]: (prev.dailyPracticeSeconds?.[todayKey] ?? 0) + delta,
+          },
+        }));
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, []);
 
   useEffect(() => {
     saveSyncConfig(syncConfig);
@@ -452,6 +500,23 @@ export default function App() {
     []
   );
 
+  const handleUpdateDailyGoal = useCallback(
+    (minutes: number) => {
+      const clamped = Math.max(5, Math.min(240, Math.round(minutes)));
+      setProgress((prev) => {
+        const next: PracticeProgress = {
+          ...prev,
+          dailyGoalMinutes: clamped,
+        };
+        if (isSyncConfigured(syncConfigRef.current)) {
+          void pushToSheet(next, null);
+        }
+        return next;
+      });
+    },
+    [pushToSheet]
+  );
+
   const pullFromSheet = useCallback(
     async (cfg: SyncConfig = syncConfigRef.current, localProgress: PracticeProgress = progress) => {
       if (!isSyncConfigured(cfg)) return;
@@ -461,6 +526,9 @@ export default function App() {
         const data = await pullProgressFromSheet(cfg);
         if (data.progress) {
           setProgress(data.progress);
+          if (!hasUserSelectedLessonRef.current) {
+            setSelectedLessonId(findNextUncompletedLessonId(LESSONS, data.progress));
+          }
         } else if (data.isNew) {
           await pushToSheet(localProgress, null, cfg);
           setSyncMessage('New profile created & synced');
@@ -777,6 +845,7 @@ export default function App() {
   }, [stopAllOutgoingNotes]);
 
   const handleSelectLesson = (id: string, listOverride?: Lesson[]) => {
+    hasUserSelectedLessonRef.current = true;
     const source = listOverride ?? allLessons;
     const next = source.find((l) => l.id === id) ?? source[0];
     setSelectedLessonId(id);
@@ -1420,6 +1489,7 @@ export default function App() {
         return;
       }
       lastNoteOnTimeRef.current.set(midi, now);
+      lastNoteActivityRef.current = Date.now();
 
       const nextActive = new Set(activeNotesRef.current);
       nextActive.add(midi);
@@ -1558,7 +1628,7 @@ export default function App() {
             (loopEnabledRef.current &&
               loopRangeRef.current &&
               curLesson.events[nextIdx].startBeat >=
-                loopRangeRef.current[1] * curLesson.timeSignature[0])
+              loopRangeRef.current[1] * curLesson.timeSignature[0])
           ) {
             finalizeSession(updatedPerfs, wrongCountRef.current);
           } else {
@@ -2063,12 +2133,15 @@ export default function App() {
     return sectionLessons.filter((l) => {
       if (levelFilter !== 'All' && l.level !== levelFilter) return false;
       if (handFilter !== 'all' && l.hand !== handFilter) return false;
+      const isDone = (progress.lessons?.[l.id]?.completions || 0) > 0;
+      if (completionFilter === 'done' && !isDone) return false;
+      if (completionFilter === 'not_done' && isDone) return false;
       if (q && !l.title.toLowerCase().includes(q) && !l.module.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [sectionLessons, levelFilter, handFilter, searchQuery]);
+  }, [sectionLessons, levelFilter, handFilter, completionFilter, progress.lessons, searchQuery]);
 
   const groupedLessons = useMemo(() => {
     const pinnedList: Lesson[] = [];
@@ -2366,27 +2439,62 @@ export default function App() {
 
         {/* Minimal Right Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <div
-            title={`Streak: ${currentStreak} · Reps: ${sessionReps}`}
+          <button
+            onClick={() => setDashboardOpen(true)}
+            title={`Open Practice Dashboard · Daily Goal: ${dailyStreak.todayMinutes}/${dailyStreak.goalMinutes}m · Daily Streak: ${dailyStreak.currentStreak}d · Note Streak: ${currentStreak} · Reps: ${sessionReps}`}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '4px 8px',
+              gap: '7px',
+              padding: '4px 9px',
               borderRadius: '7px',
-              background: 'var(--bg-panel)',
-              border: '1px solid var(--border-subtle)',
+              background: dailyStreak.todayGoalMet
+                ? 'rgba(16, 185, 129, 0.14)'
+                : 'var(--bg-panel)',
+              border: `1px solid ${dailyStreak.todayGoalMet ? 'rgba(16, 185, 129, 0.45)' : 'var(--border-subtle)'}`,
               fontSize: '11.5px',
               fontWeight: 700,
+              cursor: 'pointer',
             }}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: '3px', color: '#fbbf24' }}>
               <Flame size={12} />
-              {currentStreak}
+              {dailyStreak.currentStreak}d
             </span>
             <span style={{ color: 'var(--text-muted)', opacity: 0.4 }}>·</span>
-            <span style={{ color: '#6ee7b7' }}>{sessionReps}</span>
-          </div>
+            <span
+              style={{
+                color: dailyStreak.todayGoalMet ? '#34d399' : '#7dd3fc',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              <span>
+                {dailyStreak.todayMinutes}/{dailyStreak.goalMinutes}m
+              </span>
+              <span
+                style={{
+                  width: '28px',
+                  height: '4px',
+                  borderRadius: '999px',
+                  background: 'rgba(148, 163, 184, 0.22)',
+                  overflow: 'hidden',
+                  display: 'inline-block',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'block',
+                    height: '100%',
+                    width: `${Math.round(dailyStreak.todayProgressRatio * 100)}%`,
+                    background: dailyStreak.todayGoalMet ? '#10b981' : '#38bdf8',
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </span>
+            </span>
+          </button>
 
           {/* Settings Popover */}
           <div ref={settingsRef} style={{ position: 'relative' }}>
@@ -2822,135 +2930,249 @@ export default function App() {
               </select>
             </div>
 
-            {groupedLessons.map(([moduleName, moduleLessons]) => (
-              <div key={moduleName} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <div style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)', paddingLeft: '4px', marginTop: '4px' }}>
-                  {moduleName}
-                </div>
-                {moduleLessons.map((item) => {
-                  const active = item.id === lesson.id && mode !== 'freeplay' && mode !== 'infinite';
-                  const lvlStyle = LEVEL_COLORS[item.level];
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => handleSelectLesson(item.id)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '7px 9px',
-                        borderRadius: '8px',
-                        border: active
-                          ? '1px solid rgba(56, 189, 248, 0.55)'
-                          : '1px solid var(--border-subtle)',
-                        background: active ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-panel)',
-                        color: 'var(--text-primary)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '2px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ fontSize: '12px', fontWeight: 700, lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {item.title}
-                        </span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+            {/* Done / Not Done Filter */}
+            <div
+              role="group"
+              aria-label="Filter by completion status"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr 1fr',
+                gap: '4px',
+                padding: '3px',
+                borderRadius: '8px',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-app)',
+              }}
+            >
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'not_done', label: 'Not Done' },
+                  { id: 'done', label: 'Done' },
+                ] as const
+              ).map((opt) => {
+                const active = completionFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCompletionFilter(opt.id)}
+                    style={{
+                      padding: '4px 6px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      background: active ? 'rgba(56, 189, 248, 0.16)' : 'transparent',
+                      color: active ? '#7dd3fc' : 'var(--text-muted)',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {groupedLessons.map(([moduleName, moduleLessons]) => {
+              const doneInModule = moduleLessons.filter(
+                (m) => (progress.lessons?.[m.id]?.completions || 0) > 0
+              ).length;
+              return (
+                <div key={moduleName} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      color: 'var(--text-muted)',
+                      paddingLeft: '4px',
+                      paddingRight: '2px',
+                      marginTop: '4px',
+                    }}
+                  >
+                    <span>{moduleName}</span>
+                    {doneInModule > 0 && (
+                      <span style={{ color: '#34d399', fontWeight: 700 }}>
+                        {doneInModule}/{moduleLessons.length} done
+                      </span>
+                    )}
+                  </div>
+                  {moduleLessons.map((item) => {
+                    const active = item.id === lesson.id && mode !== 'freeplay' && mode !== 'infinite';
+                    const lvlStyle = LEVEL_COLORS[item.level];
+                    const lessonStats = progress.lessons?.[item.id];
+                    const isDone = (lessonStats?.completions || 0) > 0;
+                    const gradeInfo = isDone ? getLessonGrade(lessonStats.bestAccuracy) : null;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => handleSelectLesson(item.id)}
+                        style={{
+                          textAlign: 'left',
+                          padding: '7px 9px',
+                          borderRadius: '8px',
+                          border: active
+                            ? '1px solid rgba(56, 189, 248, 0.55)'
+                            : isDone
+                              ? '1px solid rgba(52, 211, 153, 0.3)'
+                              : '1px solid var(--border-subtle)',
+                          background: active ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-panel)',
+                          color: 'var(--text-primary)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                           <span
-                            role="button"
-                            tabIndex={0}
-                            title={pinnedSet.has(item.id) ? 'Unpin' : 'Pin to top'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              togglePinLesson(item.id);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                togglePinLesson(item.id);
-                              }
-                            }}
                             style={{
-                              padding: '2px',
-                              borderRadius: '4px',
-                              color: pinnedSet.has(item.id) ? '#fbbf24' : 'var(--text-muted)',
-                              opacity: pinnedSet.has(item.id) ? 1 : 0.45,
                               display: 'inline-flex',
                               alignItems: 'center',
-                              cursor: 'pointer',
+                              gap: '5px',
+                              minWidth: 0,
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              lineHeight: 1.25,
                             }}
                           >
-                            <Star size={11} fill={pinnedSet.has(item.id) ? 'currentColor' : 'none'} />
-                          </span>
-                          {item.level === 'Imported' && canManageSong(item) && (
-                            <>
+                            {isDone && (
                               <span
-                                role="button"
-                                tabIndex={0}
-                                title="Rename song"
-                                onClick={(e) => {
+                                title={`Done (${lessonStats.completions}x) • Best ${lessonStats.bestAccuracy}% @ ${lessonStats.bestBpm} BPM`}
+                                style={{ display: 'inline-flex', alignItems: 'center', color: '#34d399', flexShrink: 0 }}
+                              >
+                                <CheckCircle2 size={13} />
+                              </span>
+                            )}
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {item.title}
+                            </span>
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title={pinnedSet.has(item.id) ? 'Unpin' : 'Pin to top'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePinLesson(item.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
                                   e.stopPropagation();
-                                  void handleRenameImportedLesson(item);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
+                                  togglePinLesson(item.id);
+                                }
+                              }}
+                              style={{
+                                padding: '2px',
+                                borderRadius: '4px',
+                                color: pinnedSet.has(item.id) ? '#fbbf24' : 'var(--text-muted)',
+                                opacity: pinnedSet.has(item.id) ? 1 : 0.45,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Star size={11} fill={pinnedSet.has(item.id) ? 'currentColor' : 'none'} />
+                            </span>
+                            {item.level === 'Imported' && canManageSong(item) && (
+                              <>
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  title="Rename song"
+                                  onClick={(e) => {
                                     e.stopPropagation();
                                     void handleRenameImportedLesson(item);
-                                  }
-                                }}
-                                style={{
-                                  padding: '2px 4px',
-                                  borderRadius: '4px',
-                                  color: '#7dd3fc',
-                                  background: 'rgba(56, 189, 248, 0.12)',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                <Pencil size={11} />
-                              </span>
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                title={item.cloudId ? 'Delete song from Supabase' : 'Remove imported song'}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleDeleteImportedLesson(item);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      void handleRenameImportedLesson(item);
+                                    }
+                                  }}
+                                  style={{
+                                    padding: '2px 4px',
+                                    borderRadius: '4px',
+                                    color: '#7dd3fc',
+                                    background: 'rgba(56, 189, 248, 0.12)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Pencil size={11} />
+                                </span>
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  title={item.cloudId ? 'Delete song from Supabase' : 'Remove imported song'}
+                                  onClick={(e) => {
                                     e.stopPropagation();
                                     void handleDeleteImportedLesson(item);
-                                  }
-                                }}
-                                style={{
-                                  padding: '2px 4px',
-                                  borderRadius: '4px',
-                                  color: '#fca5a5',
-                                  background: 'rgba(239, 68, 68, 0.12)',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                <Trash2 size={11} />
-                              </span>
-                            </>
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      void handleDeleteImportedLesson(item);
+                                    }
+                                  }}
+                                  style={{
+                                    padding: '2px 4px',
+                                    borderRadius: '4px',
+                                    color: '#fca5a5',
+                                    background: 'rgba(239, 68, 68, 0.12)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Trash2 size={11} />
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ color: lvlStyle.text, fontWeight: 600 }}>{item.level}</span>
+                            <span>·</span>
+                            <span>{item.hand === 'left' ? 'LH' : item.hand === 'both' ? '2H' : 'RH'}</span>
+                          </span>
+                          {gradeInfo && lessonStats && (
+                            <span
+                              title={`Best accuracy: ${lessonStats.bestAccuracy}% (${lessonStats.completions} completion${lessonStats.completions === 1 ? '' : 's'})`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                color: gradeInfo.color,
+                                background: gradeInfo.bg,
+                                border: `1px solid ${gradeInfo.border}`,
+                                flexShrink: 0,
+                              }}
+                            >
+                              <span>{gradeInfo.letter}</span>
+                              <span style={{ fontWeight: 600 }}>{lessonStats.bestAccuracy}%</span>
+                            </span>
                           )}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                        <span style={{ color: lvlStyle.text, fontWeight: 600 }}>{item.level}</span>
-                        <span>·</span>
-                        <span>{item.hand === 'left' ? 'LH' : item.hand === 'both' ? '2H' : 'RH'}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
           </aside>
         )}
 
@@ -3811,6 +4033,15 @@ export default function App() {
         onExportJson={handleExportProgressJson}
         onImportJson={handleImportProgressJson}
         onResetProgress={handleResetProgress}
+      />
+
+      <PracticeDashboardModal
+        isOpen={dashboardOpen}
+        progress={progress}
+        totalCurriculumLessons={LESSONS.length}
+        onUpdateDailyGoal={handleUpdateDailyGoal}
+        onSelectLesson={(lessonId) => handleSelectLesson(lessonId)}
+        onClose={() => setDashboardOpen(false)}
       />
 
       {authModalOpen && (

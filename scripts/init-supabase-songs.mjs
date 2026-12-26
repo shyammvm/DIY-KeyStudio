@@ -93,6 +93,7 @@ async function main() {
   }
 
   const supabase = createClient(supabaseUrl, serviceKey, {
+    db: { schema: 'learnkeyboard' },
     auth: { persistSession: false, autoRefreshToken: false },
   });
 

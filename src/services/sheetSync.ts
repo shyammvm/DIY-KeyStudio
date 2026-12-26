@@ -35,6 +35,10 @@ export interface PracticeProgress {
   lessons: Record<string, SyncedLessonStats>;
   sessions: SyncedSessionEntry[];
   totalReps: number;
+  /** Daily practice goal in minutes (defaults to 30) */
+  dailyGoalMinutes?: number;
+  /** Map of local YYYY-MM-DD date string -> total active practice seconds */
+  dailyPracticeSeconds?: Record<string, number>;
 }
 
 export interface SyncConfig {
@@ -48,7 +52,58 @@ export const DEFAULT_PROGRESS: PracticeProgress = {
   lessons: {},
   sessions: [],
   totalReps: 0,
+  dailyGoalMinutes: 30,
+  dailyPracticeSeconds: {},
 };
+
+export interface LessonGrade {
+  letter: 'S' | 'A' | 'B' | 'C' | 'D';
+  color: string;
+  bg: string;
+  border: string;
+}
+
+/** Maps a best accuracy percentage (0-100) to a letter grade and badge colors. */
+export function getLessonGrade(accuracyPercent: number): LessonGrade {
+  if (accuracyPercent >= 95) {
+    return {
+      letter: 'S',
+      color: '#fbbf24',
+      bg: 'rgba(251, 191, 36, 0.16)',
+      border: 'rgba(251, 191, 36, 0.45)',
+    };
+  }
+  if (accuracyPercent >= 90) {
+    return {
+      letter: 'A',
+      color: '#34d399',
+      bg: 'rgba(52, 211, 153, 0.15)',
+      border: 'rgba(52, 211, 153, 0.4)',
+    };
+  }
+  if (accuracyPercent >= 80) {
+    return {
+      letter: 'B',
+      color: '#38bdf8',
+      bg: 'rgba(56, 189, 248, 0.15)',
+      border: 'rgba(56, 189, 248, 0.4)',
+    };
+  }
+  if (accuracyPercent >= 70) {
+    return {
+      letter: 'C',
+      color: '#a78bfa',
+      bg: 'rgba(167, 139, 250, 0.15)',
+      border: 'rgba(167, 139, 250, 0.4)',
+    };
+  }
+  return {
+    letter: 'D',
+    color: '#fb923c',
+    bg: 'rgba(251, 146, 60, 0.15)',
+    border: 'rgba(251, 146, 60, 0.4)',
+  };
+}
 
 export function loadProgress(): PracticeProgress {
   try {
